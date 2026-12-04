@@ -1,0 +1,28 @@
+[project]
+name = "photocleaner"
+version = "0.1.0"
+description = "Local photo and video cleaner: scan, group, review. Never modifies its input."
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=2.0",
+    "pillow>=10.3",
+    "pillow-heif>=0.16",
+    "cryptography>=42",
+    "segno>=1.6",
+]
+
+[project.scripts]
+photocleaner = "photocleaner.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/photocleaner"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

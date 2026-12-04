@@ -1,0 +1,18 @@
+# Private data never belongs in this repository.
+workspace/
+*.db
+*.db-wal
+*.db-shm
+previews/
+derived/
+
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+uv.lock
+.DS_Store
+ios/CleanerLink.xcodeproj/
+ios/Info.plist
+mac/PhotoCleaner.xcodeproj/
+mac/Info.plist

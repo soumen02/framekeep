@@ -1,0 +1,32 @@
+name: PhotoCleaner
+options:
+  deploymentTarget:
+    macOS: "14.0"
+  createIntermediateGroups: true
+targets:
+  PhotoCleaner:
+    type: application
+    platform: macOS
+    sources: [Sources]
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: Photo Cleaner
+        CFBundleName: Photo Cleaner
+        CFBundleShortVersionString: "0.1"
+        CFBundleVersion: "1"
+        LSApplicationCategoryType: public.app-category.photography
+        BrainProject: $(SRCROOT)/..
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: local.photocleaner.mac
+        PRODUCT_NAME: Photo Cleaner
+        SWIFT_VERSION: "5.0"
+        # Signed with the same development identity every time, so macOS keeps the permission to read
+        # the project folder across rebuilds instead of asking again after each one.
+        CODE_SIGN_IDENTITY: "Apple Development"
+        DEVELOPMENT_TEAM: RZG347P7H8
+        CODE_SIGN_STYLE: Manual
+        ENABLE_APP_SANDBOX: false
+        ENABLE_HARDENED_RUNTIME: false
+        GENERATE_INFOPLIST_FILE: false
