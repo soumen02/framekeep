@@ -25,7 +25,6 @@ final class Store: ObservableObject {
     @Published var to: String?
     @Published var sort = "bytes"
     @Published var review: ReviewSession?
-    @Published var openEvent: MediaGroup?
     @Published var videoCompare: VideoPair?
     @Published var applying = false
     @Published var problem: String? { didSet { if let problem { Log.problem("alert", problem) } } }
@@ -43,7 +42,6 @@ final class Store: ObservableObject {
     @Published var note = ""
     @Published var flash: String?
     @Published var groupCursor = 0
-    @Published var pileCursor = 0
     @Published var hideResolved = false
     /// In the tile grids: leave out what already has a choice. Remembered between launches.
     @Published var hideReviewed = UserDefaults.standard.bool(forKey: "hideReviewed") {
@@ -60,7 +58,6 @@ final class Store: ObservableObject {
         var others: [Int]       // the rest of the selection, which needs no question
     }
     let browser = BrowserModel()
-    var pileColumns = 4
     var resume: [String: Int] = [:]
     /// The group whose finishing was the last thing done, so Undo can take you back to it.
     var lastSettled: (key: String, index: Int)?
@@ -276,7 +273,7 @@ final class Store: ObservableObject {
                 if let f = zoomFrom, let t = zoomTo {
                     weeks = (try? await get("api/timeline?unit=week&from=\(f)&to=\(t)", [MonthRow].self)) ?? []
                 }
-            case .exact, .similar, .event:
+            case .exact, .similar:
                 groups[screen.rawValue] = try await get("api/groups?lens=\(screen.rawValue)", [MediaGroup].self)
             case .videos:
                 let list = try await get("api/items?kind=video&limit=9000&sort=\(sort == "save" ? "bytes" : sort)\(range)\(scope)\(onlyEdited ? "&flag=edited" : "")", [Asset].self)
@@ -319,12 +316,10 @@ final class Store: ObservableObject {
             sitting = nil
         }
         review = nil
-        openEvent = nil
         onlyEdited = false
         screen = s
         items = []
         groupCursor = 0
-        pileCursor = 0
         browser.reset()
         Task { await load() }
     }
@@ -364,7 +359,7 @@ final class Store: ObservableObject {
 
     func visibleGroups(_ lens: String) -> [MediaGroup] {
         (groups[lens] ?? []).filter { g in
-            g.members.contains(where: inPeriod) && !(hideResolved && lens != "event" && resolved(g))
+            g.members.contains(where: inPeriod) && !(hideResolved && resolved(g))
         }
     }
 
@@ -683,7 +678,7 @@ final class Store: ObservableObject {
 
     func count(_ s: Screen) -> Int? {
         switch s {
-        case .exact, .similar, .event: summary?.groups[s.rawValue]
+        case .exact, .similar: summary?.groups[s.rawValue]
         case .shots: summary?.screenshots
         case .videos: summary?.kinds.first { $0.kind == "video" }?.items
         case .all: summary?.total_items

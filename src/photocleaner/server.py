@@ -276,7 +276,7 @@ class Handler(BaseHTTPRequestHandler):
             "unreadable": conn.execute("SELECT COUNT(*) FROM asset WHERE error IS NOT NULL").fetchone()[0],
             "exact_copy_bytes": exact, "shrink_estimate_bytes": est,
             "groups": {lens: conn.execute("SELECT COUNT(*) FROM grp WHERE lens=?", (lens,)).fetchone()[0]
-                       for lens in ("exact", "similar", "event")},
+                       for lens in ("exact", "similar")},
             "thresholds": {"same_picture_bits": groups.SAME_PICTURE_BITS, "same_moment_bits": groups.SAME_MOMENT_BITS,
                            "same_moment_seconds": groups.SAME_MOMENT_SECONDS},
         }
@@ -293,8 +293,7 @@ class Handler(BaseHTTPRequestHandler):
                     "WHERE m.grp_id=? ORDER BY m.keeper DESC, a.taken_at, a.key", (g["id"],)):
                 members.append(_asset_json(conn, m))
             out.append({**dict(g), "members": members, "bytes": sum(m["bytes"] for m in members)})
-        if lens != "event":
-            out.sort(key=lambda g: -g["bytes"])
+        out.sort(key=lambda g: -g["bytes"])
         return out
 
     # ------------------------------------------------------------ POST

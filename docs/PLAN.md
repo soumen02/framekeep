@@ -58,7 +58,7 @@ Several separate groupings with different meanings, never one similarity score.
 | Exact copies | Every file that makes up the item is byte-identical, including a Live Photo's video, a RAW companion and edit data | Checksums | Yes |
 | Same picture | Re-saved, resized or forwarded copy | Perceptual fingerprint, later DINOv2 | No |
 | Same moment | Shots seconds apart | Fingerprint distance within a time window, then Apple Vision feature prints computed on this Mac; every pair in the group checked | No |
-| Events | What happened together | Gaps in time, then distance | No. Used for albums. |
+| Events | What happened together | Gaps in time, then distance | No. Used for albums. **Not in version 1:** the first attempt was taken out; to be redone in version 2. |
 | Kind of thing | Receipts, screenshots, food | EmbeddingGemma 2 | No |
 | Size | What takes the space | Bytes, format, bitrate | No |
 
@@ -100,9 +100,11 @@ Video relationships (same recording, partial overlap, different soundtrack, dist
 
 ## Milestones
 
+**Version 1** is the state tagged `v1`: the storage-saving tool, used for the first full cleanup of the phone. **Version 2** starts after that cleanup: events, places, people and content-based albums.
+
 | # | Milestone | Delivers | Gate |
 |---|---|---|---|
-| 1 | Mac dry run on a folder | Inventory, largest videos with shrink preview, exact copies, similar shots, events, tray with undo. | **Built.** Input files identical before and after; same groups on a second run; decisions survive restart |
+| 1 | Mac dry run on a folder | Inventory, largest videos with shrink preview, exact copies, similar shots, tray with undo. (An events screen was built too and removed before version 1.) | **Built.** Input files identical before and after; same groups on a second run; decisions survive restart |
 | 2 | Read the phone | Companion app, pairing, listing, previews, checksums for size-twins, originals on request, screenshots view. A library of more than 2,000 new items is listed first (sizes, dates, kinds) and pictures are read only for the periods or items chosen on the Mac | **Built, running on the phone under Limit Access** (461 items read, no errors). Listing first is proven against a stand-in phone only. Still to prove: survives lock, disconnect and reinstall at full-library size |
 | 3 | Additive changes | Album filing; importing a verified smaller video with its original date, place, favourite flag and albums | **Built.** On the phone, one smaller copy was saved under Limit Access with its date and albums carried over, and a repeat of the same job did not duplicate it (simulator). Album creation is proven on the simulator only |
 | 4 | Removal pilot | Archive on the external drive; 5 to 10 items you pick; exact copies with albums merged into the survivor; a demonstrated restore | **Run on the phone under Limit Access:** 48 items removed after the phone's own confirmation (47 chosen, plus the original of one compressed video), library 461 to 413, 49 files archived on the Mac first. Apply now makes any missing smaller copies itself. Still to prove on the phone: album creation, merging albums into a surviving copy, a restore from the archive |

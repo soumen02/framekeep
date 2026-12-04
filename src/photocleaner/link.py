@@ -109,6 +109,7 @@ class Link:
             key = base64.urlsafe_b64encode(os.urandom(32)).decode()
             db.set_meta(conn, "link_key", key)
         conn.execute(RENDERED)
+        conn.execute("DELETE FROM grp WHERE lens NOT IN ('exact','similar')")   # groupings an earlier build made and this one has no screen for
         conn.commit()
         conn.close()
         self.key_text = key

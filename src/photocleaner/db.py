@@ -45,7 +45,7 @@ CREATE TABLE IF NOT EXISTS resource (
 
 CREATE TABLE IF NOT EXISTS grp (
     id INTEGER PRIMARY KEY,
-    lens TEXT NOT NULL,                -- exact | similar | event
+    lens TEXT NOT NULL,                -- exact | similar
     title TEXT, reason TEXT
 );
 CREATE TABLE IF NOT EXISTS grp_member (

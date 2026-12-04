@@ -30,13 +30,14 @@ The index, previews and any smaller video copies go to `~/PhotoCleanerWorkspace`
 
 ## What is here
 
+This is version 1: a storage-saving tool. Grouping by event, by place and by people is left for version 2, after the cleanup. An earlier Events screen was taken out before v1 because it was not good enough to be worth keeping; its code is in the first commit of this repository.
+
 | Screen | What it does |
 |---|---|
 | Overview | Timeline of photos, videos and screenshots by month, by size or count. Drag across it to work on one period. |
 | Exact Copies | Byte-identical items, all but one ticked for deletion |
 | Similar Shots | Re-saved copies and shots seconds apart, with a suggested keeper; nothing ticked |
 | Screenshots, Videos, All Items | Tile grids with multi-select. Hover a video to skim it. Videos are staged for compression here and the setting is chosen per clip in review. |
-| Events | Piles split by gaps in time and place; open one to file it into an album or clear it out |
 | Review | One item or group at a time, from the keyboard: delete, keep, lock, zoom, play, choose compression, undo |
 | Tray | Everything staged, then Apply to iPhone: what will happen, progress, and what was done |
 | iPhone | Pairing code, connection, progress of the read |

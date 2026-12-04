@@ -46,7 +46,7 @@ def main(argv: list[str] | None = None) -> None:
         result = scan.scan(folder, args.workspace,
                            progress=lambda done, total: print(f"  analysed {done} of {total}", file=sys.stderr))
         print(f"Analysed {result['analysed']} items ({result['unchanged']} unchanged, {result['gone']} gone).")
-        print(f"Groups: {result['exact']} exact-copy, {result['similar']} similar-shot, {result['event']} events.")
+        print(f"Groups: {result['exact']} exact-copy, {result['similar']} similar-shot.")
         print(f"Next: photocleaner --workspace '{args.workspace}' serve")
     elif args.cmd in ("serve", "phone"):
         from . import log, server

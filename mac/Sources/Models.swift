@@ -283,7 +283,7 @@ struct ReviewSession: Identifiable {
 }
 
 enum Screen: String, CaseIterable, Identifiable {
-    case overview, exact, similar, shots, videos, event, all, tray, phone
+    case overview, exact, similar, shots, videos, all, tray, phone
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -292,7 +292,6 @@ enum Screen: String, CaseIterable, Identifiable {
         case .similar: "Similar Shots"
         case .shots: "Screenshots"
         case .videos: "Videos"
-        case .event: "Events"
         case .all: "All Items"
         case .tray: "Tray"
         case .phone: "iPhone"
@@ -305,7 +304,6 @@ enum Screen: String, CaseIterable, Identifiable {
         case .similar: "square.stack.3d.up"
         case .shots: "camera.viewfinder"
         case .videos: "film"
-        case .event: "calendar"
         case .all: "square.grid.3x3"
         case .tray: "tray.full"
         case .phone: "iphone"

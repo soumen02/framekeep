@@ -11,7 +11,7 @@ extension NSEvent {
 
 extension Store {
     var usesBrowser: Bool {
-        [.videos, .shots, .all].contains(screen) || (screen == .event && openEvent != nil)
+        [.videos, .shots, .all].contains(screen)
     }
 
     func handleKey(_ e: NSEvent) -> Bool {
@@ -23,7 +23,6 @@ extension Store {
         if review != nil { return reviewKey(e) }
         switch screen {
         case .videos, .shots, .all: return browser.key(e)
-        case .event: return openEvent != nil ? browser.key(e) : pilesKey(e)
         case .exact, .similar: return groupsKey(e)
         case .overview: return overviewKey(e)
         case .tray:
@@ -330,31 +329,6 @@ extension Store {
         default: return false
         }
         return true
-    }
-
-    // MARK: event piles
-
-    func openPile(_ g: MediaGroup) {
-        browser.reset()
-        openEvent = g
-    }
-
-    func pilesKey(_ e: NSEvent) -> Bool {
-        let list = visibleGroups("event")
-        guard !list.isEmpty else { return false }
-        let cur = min(pileCursor, list.count - 1)
-        func to(_ n: Int) -> Bool {
-            pileCursor = min(max(n, 0), list.count - 1)
-            return true
-        }
-        switch e.keyCode {
-        case 123: return to(cur - 1)
-        case 124: return to(cur + 1)
-        case 126: return to(cur - pileColumns)
-        case 125: return to(cur + pileColumns)
-        case 36, 76, 49: openPile(list[cur]); return true
-        default: return false
-        }
     }
 
     // MARK: timeline

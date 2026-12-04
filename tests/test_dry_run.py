@@ -91,13 +91,6 @@ def test_similar_shots(conn):
                         ).fetchone()[0] == 0
 
 
-def test_events_split_on_time_gaps(conn):
-    events = members(conn, "event")
-    home = {f"home/IMG_{2000 + i}.jpg" for i in range(4)}
-    assert home in events
-    assert any("trip/IMG_1000.jpg" in e and not (e & home) for e in events)
-
-
 def test_video_classes_and_estimates(conn):
     from photocleaner import video
     big = dict(conn.execute("SELECT * FROM asset WHERE key='trip/IMG_1400.mov'").fetchone())
@@ -190,12 +183,12 @@ def test_unticking_a_copy_survives_regrouping(conn):
 
 
 def test_second_scan_changes_nothing(lib, conn):
-    before = [sorted(g) for g in members(conn, "similar") + members(conn, "exact") + members(conn, "event")]
+    before = [sorted(g) for g in members(conn, "similar") + members(conn, "exact")]
     conn.close()
     result = scan.scan(lib["root"], lib["ws"])
     assert result["analysed"] == 0 and result["gone"] == 0
     c = db.connect(lib["ws"])
-    assert [sorted(g) for g in members(c, "similar") + members(c, "exact") + members(c, "event")] == before
+    assert [sorted(g) for g in members(c, "similar") + members(c, "exact")] == before
     c.close()
 
 
@@ -228,7 +221,7 @@ def test_review_screens_and_shrink_leave_the_input_untouched(lib, conn):
     req = urllib.request.Request(f"{base}/media/{big['id']}", headers={"Range": "bytes=0-99"})
     with urllib.request.urlopen(req) as r:
         assert r.status == 206 and len(r.read()) == 100
-    for lens in ("exact", "similar", "event"):
+    for lens in ("exact", "similar"):
         assert json.loads(get(f"/api/groups?lens={lens}"))
 
     src = lib["root"] / big["key"]

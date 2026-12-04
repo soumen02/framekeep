@@ -310,7 +310,7 @@ final class BrowserModel: ObservableObject {
         case 36, 76, 49: open(); return true
         case 51, 117: remove(); return true
         case 53:
-            if !selection.isEmpty { selection = [] } else if store.openEvent != nil { store.openEvent = nil } else { return false }
+            if !selection.isEmpty { selection = [] } else { return false }
             return true
         default: break
         }

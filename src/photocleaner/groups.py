@@ -1,9 +1,7 @@
 """Groupings. Each one means something different, so each is built and stored separately."""
 from __future__ import annotations
 
-import datetime as dt
 import json
-import math
 import time
 from collections import defaultdict
 
@@ -15,8 +13,6 @@ from . import vision
 SAME_PICTURE_BITS = 14      # a re-saved or resized copy, whenever it was taken
 SAME_MOMENT_BITS = 72       # shots of one scene, only when taken close together
 SAME_MOMENT_SECONDS = 60
-EVENT_GAP_HOURS = 6
-EVENT_GAP_KM = 50
 
 
 def _bits(hexes: list[str]) -> np.ndarray:
@@ -25,18 +21,6 @@ def _bits(hexes: list[str]) -> np.ndarray:
 
 def _dist(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     return np.bitwise_count(a[:, None, :] ^ b[None, :, :]).sum(axis=2)
-
-
-def _km(a, b) -> float:
-    la1, lo1, la2, lo2 = map(math.radians, (a[0], a[1], b[0], b[1]))
-    h = math.sin((la2 - la1) / 2) ** 2 + math.cos(la1) * math.cos(la2) * math.sin((lo2 - lo1) / 2) ** 2
-    return 12742 * math.asin(math.sqrt(h))
-
-
-def _gap(hours: float) -> str:
-    if hours < 48:
-        return f"{hours:.0f} hours"
-    return f"{hours / 24:.0f} days" if hours < 24 * 60 else f"{hours / 24 / 30.4:.0f} months"
 
 
 def _add(conn, lens, title, reason, members):
@@ -140,32 +124,6 @@ def _similar(conn, assets) -> None:
              [(a["id"], a is best, f"suggested: {why}" if a is best else None) for a in members])
 
 
-def _events(conn, assets) -> None:
-    items = sorted(assets, key=lambda a: a["taken_at"])
-    if not items:
-        return
-    runs, run, reason = [], [items[0]], "start of library"
-    for prev, cur in zip(items, items[1:]):
-        gap_h = (cur["taken_at"] - prev["taken_at"]) / 3600
-        far = prev["lat"] is not None and cur["lat"] is not None and \
-            _km((prev["lat"], prev["lon"]), (cur["lat"], cur["lon"])) > EVENT_GAP_KM
-        if gap_h > EVENT_GAP_HOURS or far:
-            runs.append((run, reason))
-            run = [cur]
-            reason = f"more than {EVENT_GAP_KM} km from the previous item" if far and gap_h <= EVENT_GAP_HOURS \
-                else f"{_gap(gap_h)} after the previous item"
-        else:
-            run.append(cur)
-    runs.append((run, reason))
-    day = lambda a: dt.datetime.fromtimestamp(a["taken_at"], dt.timezone.utc)
-    for members, why in runs:
-        if len(members) < 3:
-            continue
-        first, last = day(members[0]), day(members[-1])
-        title = f"{first:%-d %b %Y}" if first.date() == last.date() else f"{first:%-d %b} to {last:%-d %b %Y}"
-        _add(conn, "event", title, f"Starts {why}.", [(a["id"], False, None) for a in members])
-
-
 def build(conn) -> dict:
     """Rebuild every grouping from the index. The same index always gives the same groups."""
     vision.backfill(conn)
@@ -174,7 +132,6 @@ def build(conn) -> dict:
     extras = _exact(conn, assets)
     survivors = [a for a in assets if a["id"] not in extras]
     _similar(conn, survivors)
-    _events(conn, survivors)
 
     # Exact copies arrive ticked for removal. Edited items, favourites and anything you already decided are left alone.
     conn.execute("DELETE FROM decision WHERE source='preticked'")
@@ -184,4 +141,4 @@ def build(conn) -> dict:
                      [(aid, time.time()) for aid in sorted(extras - decided - edited)])
     conn.commit()
     return {lens: conn.execute("SELECT COUNT(*) FROM grp WHERE lens=?", (lens,)).fetchone()[0]
-            for lens in ("exact", "similar", "event")}
+            for lens in ("exact", "similar")}

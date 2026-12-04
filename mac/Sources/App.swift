@@ -75,7 +75,6 @@ struct RootView: View {
                     switch store.screen {
                     case .overview: OverviewView()
                     case .exact, .similar: GroupsView()
-                    case .event: EventsView()
                     case .videos, .shots, .all: ItemsView()
                     case .tray: TrayView()
                     case .phone: PhoneView()
