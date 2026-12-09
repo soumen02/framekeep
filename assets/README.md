@@ -13,10 +13,10 @@ The artwork is included under the project's [MIT license](../LICENSE). No extern
 | [Mac overview](screenshots/mac-overview.png) | Updated maintainer-supplied Home capture, replacing the earlier overview |
 | [Video review](screenshots/mac-video-review.png) | Maintainer-supplied video review showing compression choices, skimming, and apply progress |
 | [Similar Shots](screenshots/mac-similar-shots.jpg) | Maintainer-supplied app screenshot from 4 December 2026 |
-| [iPhone connection screen](screenshots/iphone-connect.png) | Actual Framekeep Link running in a fresh iPhone 17 Pro / iOS 27.2 simulator, captured 9 December 2026 |
+| [iPhone run progress](screenshots/iphone-progress.png) | Maintainer-supplied real companion screenshot showing run progress, connected status, and storage alerts |
 | [Mac and iPhone mockup](screenshots/mac-and-iphone.png) | Composition of the real Mac overview and real companion capture inside illustrated device frames |
 
-The screen content is not generated or redrawn. The mockup crops the Mac screenshot's outer transparent surround and scales both captures to fit the frames. The companion shows its unpaired connection screen; no active connection or live library state is invented. Its scanner button is unavailable in the simulator. Library figures in the supplied Mac captures describe that example, not a benchmark or guaranteed savings. Source metadata is omitted from published copies.
+The screen content is not generated or redrawn. The mockup crops the Mac screenshot's outer transparent surround and scales both captures to fit the frames. The phone capture retains the earlier Cleaner Link title and shows its actual captured progress and connected status; it replaces the former simulator pairing screen. The two captures illustrate the workflow and are not asserted to show the same instant or file. Library and progress figures describe those examples, not a benchmark or guaranteed savings. Source metadata is omitted from published copies.
 
 The illustrated cable replaces the earlier Wi-Fi connection symbol at the maintainer's request and depicts the intended physical desk setup. The current application transport remains the encrypted local-network protocol; the image does not establish a dedicated USB transfer implementation or tested USB-only operation. The phone capture's native status bar is preserved as captured.
 

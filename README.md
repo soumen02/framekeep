@@ -13,9 +13,9 @@
 
 Framekeep is a local photo-library cleanup app: review on your Mac, approve changes, and let its iPhone companion carry them out through Apple Photos. Find exact copies, compare similar shots, and make smaller video copies without uploading your library to a service.
 
-![Updated Framekeep Mac overview and the real iPhone pairing screen in device frames joined by an illustrated cable](assets/screenshots/mac-and-iphone.png)
+![Framekeep Mac overview and real iPhone run progress, with connected status, in device frames joined by an illustrated cable](assets/screenshots/mac-and-iphone.png)
 
-**Two apps, one workflow.** Review and stage changes on the Mac. Pair Framekeep Link on the iPhone; it carries out approved changes through Photos and presents deletion confirmations there. The mockup uses a real Mac screenshot and a real iOS Simulator capture.
+**Two apps, one workflow.** Review and stage changes on the Mac. Framekeep Link on the iPhone carries out approved changes through Photos, shows run progress, and presents deletion confirmations there. The mockup uses real screenshots supplied from both apps.
 
 The cable illustrates the intended physical setup. Current builds use the encrypted local-network companion protocol; a dedicated USB transfer mode is not implemented.
 

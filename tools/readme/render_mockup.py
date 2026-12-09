@@ -77,9 +77,9 @@ def main():
     draw.rounded_rectangle((24, 1490, 1870, 1507), 8, fill="#929ca9")
     draw.rounded_rectangle((795, 1474, 1095, 1484), 5, fill="#8b95a3")
 
-    # This is the real, unpaired companion screen captured in a disposable simulator.
+    # The maintainer's real companion capture shows an active run and connected status.
     phone_x, phone_y, phone_w = 1952, 530, 340
-    with Image.open(SHOTS / "iphone-connect.png") as image:
+    with Image.open(SHOTS / "iphone-progress.png") as image:
         phone_h = round(image.height * phone_w / image.width)
         phone_screen = image.resize((phone_w, phone_h), Image.Resampling.LANCZOS)
     phone_box = (phone_x - 14, phone_y - 14, phone_x + phone_w + 14, phone_y + phone_h + 14)
@@ -92,12 +92,12 @@ def main():
     draw.rounded_rectangle((phone_x - 18, phone_y + 135, phone_x - 14, phone_y + 181), 2, fill="#565e69")
     draw.rounded_rectangle((phone_x + phone_w + 14, phone_y + 177, phone_x + phone_w + 18, phone_y + 251), 2, fill="#565e69")
 
-    # Labels describe the existing division of work, without inventing a connected state.
+    # Labels describe the existing division of work; screenshot values stay untouched.
     draw.text((115, 350), "FRAMEKEEP  /  macOS", font=font(23, "Semibold"), fill="#5d697a")
     draw.text((1952, 450), "FRAMEKEEP LINK  /  iOS", font=font(23, "Semibold"), fill="#5d697a")
-    draw.text((1940, 1363), "Pair with your Mac.", font=font(29, "Semibold"), fill="#263345")
+    draw.text((1940, 1363), "Follow the run.", font=font(29, "Semibold"), fill="#263345")
     draw.text((1940, 1406), "Confirm changes in Photos.", font=font(23), fill="#627084")
-    draw.text((112, 1540), "Real app screens. Mac overview + iPhone pairing.", font=font(24), fill="#6b7787")
+    draw.text((112, 1540), "Real app screens. Mac overview + iPhone run progress.", font=font(24), fill="#6b7787")
 
     # Illustrate the requested physical cable setup. This does not imply a USB protocol backend.
     # Route beneath the laptop and to the right of the phone captions, leaving both UIs intact.
