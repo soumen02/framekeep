@@ -32,7 +32,7 @@ from .link import Link, SEEN_WITHIN, fingerprint
 ARCHIVE_DEFAULT = Path.home() / "PhotoCleanerArchive"
 FINISHED = ("done", "failed", "cancelled")
 KINDS = ("album", "shrink", "remove", "replaced")
-OLD_APP = "Cleaner Link on the phone is an older version that can only read. Install the current one, then try again."
+OLD_APP = "Framekeep Link on the phone is an older version that can only read. Install the current one, then try again."
 
 CHANGED = "It changed on the phone after you reviewed it."
 MISSING = "It is no longer in the library the Mac can see."
@@ -215,23 +215,23 @@ class Applier:
             if not kinds:
                 return {"error": "Nothing was chosen to apply."}
             if not (self.link and self.link.connected and self.link.device is not None):
-                return {"error": "The phone is not connected. Open Cleaner Link on the phone and try again."}
+                return {"error": "The phone is not connected. Open Framekeep Link on the phone and try again."}
             if not self._can_change(self.link.device):
                 return {"error": OLD_APP}
             with closing(db.connect(self.ws)) as conn:
                 conn.execute("BEGIN IMMEDIATE")
                 self.window = None
                 if review_token is None and db.get_meta(conn, "apply.mode") == "small_batches":
-                    return {"error": "This library uses small batches. Open Review and Apply in Photo Cleaner."}
+                    return {"error": "This library uses small batches. Open Review and Apply in Framekeep."}
                 if review_token is not None:
                     if conn.execute("SELECT 1 FROM shrink_job WHERE status='running' LIMIT 1").fetchone():
                         return {"error": "A preview encode is in progress. Review the batch after it finishes."}
                     if self.link.need_manifest or self.link.fetch_queue or any(
                             f.get("state") == "fetching" for f in self.link.fetches.values()):
-                        return {"error": "Cleaner Link is refreshing the library or fetching media. Review again when it finishes."}
+                        return {"error": "Framekeep Link is refreshing the library or fetching media. Review again when it finishes."}
                     window = self.review(conn, execution=True)
                     if archive or window["needs_phone_update"] or window["review_token"] != review_token:
-                        return {"error": "This batch changed, or Cleaner Link needs updating. Reopen Review and Apply."}
+                        return {"error": "This batch changed, or Framekeep Link needs updating. Reopen Review and Apply."}
                     conn.execute("INSERT OR IGNORE INTO meta(key,value) VALUES('batch.mac_free_at_start',?)",
                                  (str(shutil.disk_usage(self.ws).free),))
                     self.window = window
@@ -352,7 +352,7 @@ class Applier:
         if self.run.in_chunk and self.run.closing.is_set():
             raise Stop("interrupted", "The engine closed before the next step.")
         if self.window is not None and not batches.supported(self.link.device):
-            raise Stop("failed", "The reconnected phone needs the current Cleaner Link app.")
+            raise Stop("failed", "The reconnected phone needs the current Framekeep Link app.")
         if self.window is not None and self.link.batch_sources and shutil.disk_usage(self.ws).free < self.link.batch_floor:
             if self.run.in_chunk:
                 raise Stop("waiting_storage", "Mac")
@@ -388,7 +388,7 @@ class Applier:
                     self._checkpoint()
                 # The connection that actually took the step may differ from the one that queued it.
                 reconnected = sent and link.apply_connections.get(step) != link.hellos
-                # Cleaner Link pings while Photos is waiting for the user's tap.
+                # Framekeep Link pings while Photos is waiting for the user's tap.
                 # For a delivered automatic removal, allow that prompt to stay up overnight.
                 deadline_start = max(started, link.last_change_ping) if (
                     self.run.in_chunk and sent and kind == "delete") else started
@@ -420,7 +420,7 @@ class Applier:
                 self.run.timing_interrupted = True
                 if previous is None:
                     previous = (self.now["state"], self.now["message"])
-                    self._set("waiting_phone", "Paused. Reopen Cleaner Link to continue this batch.")
+                    self._set("waiting_phone", "Paused. Reopen Framekeep Link to continue this batch.")
                 started = time.monotonic()
             elif previous:
                 self._set(*previous)

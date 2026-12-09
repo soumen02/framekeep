@@ -11,13 +11,13 @@ targets:
     info:
       path: Info.plist
       properties:
-        CFBundleDisplayName: Cleaner Link
+        CFBundleDisplayName: Framekeep Link
         CFBundleShortVersionString: "1.0"
         CFBundleVersion: "1"
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
-        NSPhotoLibraryUsageDescription: Cleaner Link reads your photos and videos so your Mac can find duplicates and large videos, and makes the changes you approve on the Mac. Nothing leaves your own devices.
-        NSLocalNetworkUsageDescription: Cleaner Link talks to the Photo Cleaner app on your Mac over your own network.
+        NSPhotoLibraryUsageDescription: Framekeep Link reads your photos and videos so your Mac can find duplicates and large videos, and makes the changes you approve on the Mac. Nothing leaves your own devices.
+        NSLocalNetworkUsageDescription: Framekeep Link talks to the Framekeep app on your Mac over your own network.
         NSCameraUsageDescription: The camera is used once, to scan the pairing code shown on your Mac.
         PHPhotoLibraryPreventAutomaticLimitedAccessAlert: true
         NSAppTransportSecurity:

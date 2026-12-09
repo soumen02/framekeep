@@ -1,65 +1,73 @@
-# Local Photo Cleaner
+# Framekeep
 
-A Mac app that reads the iPhone's photo library through a small companion app, groups it, and lets you review with the keyboard. Changes reach the phone only when you press Apply. The plan is in [docs/PLAN.md](docs/PLAN.md). Milestones 1 to 4 are built; removal has not yet been run on a real phone.
+**Make room for the photos and videos worth keeping.**
 
-## With the iPhone
+Framekeep is a local photo-library cleanup app: review on your Mac, approve changes, and let its iPhone companion carry them out through Apple Photos. Find exact copies, compare similar shots, and make smaller video copies without uploading your library to a service.
 
-Open **Photo Cleaner** from Applications. It starts the analysis engine itself and shows a pairing code. To rebuild the Mac app after changing it:
+The Mac app is **Framekeep**; the companion is **Framekeep Link**. Earlier builds were Photo Cleaner and Cleaner Link. The Python package, `photocleaner` command, Xcode schemes, pairing format, bundle identifiers, and data locations retain their existing names for compatibility.
 
-```sh
-cd mac && xcodegen generate && xcodebuild -project PhotoCleaner.xcodeproj -scheme PhotoCleaner -configuration Release build
-```
+## Features
 
-Then install the companion app once (it needs Xcode signed in with an Apple ID, and Developer Mode on the phone):
+| Feature | Behavior |
+| --- | --- |
+| Overview and guided sittings | Browse a storage timeline, focus on a period, or start with the largest opportunities. Progress survives reopening. |
+| Exact Copies | Compare complete resource checksums. Eligible redundant copies arrive staged; Apply still requires approval. |
+| Similar Shots | Group images using perceptual hashes, capture-time proximity, and local Apple Vision feature prints. Nothing is automatically staged for removal. |
+| Screenshots, Videos, All Items | Multi-select, inspect metadata, review with the keyboard, and skim video timelines. |
+| Video compression | Choose settings per clip, compare outputs, and save verified smaller copies. Original removal is a separate, off-by-default choice. |
+| Draft albums | Stage album membership before creating albums on the phone. |
+| Resumable cleanup | Approve a fixed set once. Process small batches, pause for storage or disconnection, and record results. |
 
-```sh
-cd ios && xcodegen generate && open CleanerLink.xcodeproj   # choose your team, pick the phone, press Run
-```
+A library with more than 2,000 new items is listed before previews are requested. Choose a period or items to read rather than copying the whole library to the Mac.
 
-Open Cleaner Link on the phone, scan the code, and choose Limit Access to try it on a few items. The Mac reads through the app, and changes the phone only for what you approve in the Tray. The phone's index goes to `~/PhotoCleanerWorkspace-phone`; with the archive on, a copy of everything removed goes to `~/PhotoCleanerArchive`.
+## Quick start
 
-## With a folder instead
-
-```sh
-uv run photocleaner demo            # builds a small made-up library and scans it
-uv run photocleaner serve --no-open # starts the engine; then open the Photo Cleaner app
-uv run photocleaner scan /path/to/a/folder/of/copies
-```
-
-The index, previews and any smaller video copies go to `~/PhotoCleanerWorkspace` (change with `--workspace`). Nothing private is written inside this repository. Scanning again only analyses files that changed.
-
-## What is here
-
-This is version 1: a storage-saving tool. Grouping by event, by place and by people is left for version 2, after the cleanup. An earlier Events screen was taken out before v1 because it was not good enough to be worth keeping; its code is in the first commit of this repository.
-
-| Screen | What it does |
-|---|---|
-| Overview | Timeline of photos, videos and screenshots by month, by size or count. Drag across it to work on one period. |
-| Exact Copies | Byte-identical items, all but one ticked for deletion |
-| Similar Shots | Re-saved copies and shots seconds apart, with a suggested keeper; nothing ticked |
-| Screenshots, Videos, All Items | Tile grids with multi-select. Hover a video to skim it. Videos are staged for compression here and the setting is chosen per clip in review. |
-| Review | One item or group at a time, from the keyboard: delete, keep, lock, zoom, play, choose compression, undo |
-| Tray | Everything staged, then Apply to iPhone: what will happen, progress, and what was done |
-| iPhone | Pairing code, connection, progress of the read |
-
-Every screen lists its keys along the bottom. ⌘1 to ⌘9 switch screens.
-
-**A big library is listed first.** When the phone lists more than 2,000 new items, the Mac takes only the listing (sizes, dates, kinds) and reads no pictures until you pick a period on the Overview or select tiles and press Read.
-
-**Home** shows the phone's free space, one bar for the whole library (freed, staged, looked at and kept, not looked at yet) and a short list of sittings ordered by where the space is: the heavy videos (the clips that hold half of all video), screenshots, copies and look-alikes, the other videos, then year by year. Starting a sitting reads its items from the phone; "Done · keep the rest" (⌘Return) closes it. Progress is counted per item, in bytes, so sittings can be redrawn later without losing it. See `src/photocleaner/plan.py`.
-
-An unchanged library is not listed again when the phone reconnects, and a listing that arrives short is ignored, never taken as deletions.
-
-**Logs** are in `~/Library/Logs/PhotoCleaner/`: `engine.log` (the engine, the phone link, every apply step), `app.log` (screens, choices, messages shown, answers the app could not read) and `engine-stderr.log`. They hold file names and counts, never pictures.
-
-**Video compression** uses Apple's own writer (`tools/hdrcopy`, built on first use): HDR clips stay HDR with Dolby Vision, sound and the phone's data tracks are copied untouched, and each copy is verified before it is offered. The suggestion for an HDR clip keeps its size and frame rate.
-
-**Similar shots** are found two ways: a perceptual hash, and Apple Vision feature prints computed on this Mac (`tools/featureprint`). Neither ever ticks anything for deletion.
-
-## Tests
+The source build uses macOS, Python 3.11+, `uv`, FFmpeg, XcodeGen, and Xcode. Deployment targets are macOS 14 and iOS 17; current iPhone code needs the iOS 27 SDK to compile. See [setup](docs/SETUP.md) for signing and device installation.
 
 ```sh
-uv run pytest
+brew install uv ffmpeg xcodegen
+uv sync --locked
+
+# Generate and index synthetic media; no phone required.
+uv run photocleaner demo
+uv run photocleaner serve --no-open
 ```
 
-Needs `ffmpeg` and `ffprobe` on the path. The companion app is in `ios/` and builds with `xcodegen` and Xcode.
+In another terminal, from the repository root:
+
+```sh
+xcodegen generate --spec mac/project.yml
+xcodebuild -project mac/PhotoCleaner.xcodeproj -scheme PhotoCleaner \
+  -configuration Release -derivedDataPath build/mac build
+open "build/mac/Build/Products/Release/Framekeep.app"
+```
+
+For your iPhone library, stop the folder engine and reopen Framekeep. It starts the phone engine and shows a pairing code. Install Framekeep Link, scan the code, and begin with **Limited Access** to disposable items.
+
+The HTTP address serves the native app's data; there is no browser review UI. The Mac app currently needs its source checkout to remain available.
+
+## Before Apply
+
+Choices live in a local Tray until you apply them. iPhone deletion goes through PhotoKit and its system confirmation. An approved automatic run has a fixed scope: later staging is excluded, and changed or newly protected items are rechecked.
+
+Normal bounded mode makes **no permanent Mac backup**. Optional full-Tray archive mode can export and checksum originals before removal. Recently Deleted has recovery limits; deletion does not immediately reclaim storage. Read [safety and recovery](docs/SAFETY.md) before using either mode on valuable media.
+
+This is a development project, not an App Store release. Automated tests cover synthetic media, simulated phones, and native helpers. Physical-device deletion, restore, iCloud behavior, and visual quality require separate verification.
+
+## Documentation
+
+| Guide | Contents |
+| --- | --- |
+| [Setup](docs/SETUP.md) | Requirements, builds, pairing, folder mode, paths, troubleshooting |
+| [Architecture](docs/ARCHITECTURE.md) | Components, indexing, approval scope, batches, video processing |
+| [Safety and recovery](docs/SAFETY.md) | Protection, whole-group deletion, archives, interruptions, privacy |
+| [Development](CONTRIBUTING.md) | Tests, build checks, signing overrides, conventions |
+| [Validation](docs/VALIDATION.md) | Recorded checks and their limits |
+| [Changelog](CHANGELOG.md) | Current snapshot and earlier milestones |
+| [Documentation index](docs/README.md) | Current guides and preserved research/design history |
+
+```sh
+uv run pytest -q
+```
+
+Databases, previews, fetched originals, archives, signing files, and build outputs stay outside version control. The dependency lockfile is tracked for repeatable installs.

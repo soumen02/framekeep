@@ -209,7 +209,7 @@ def test_review_screens_and_shrink_leave_the_input_untouched(lib, conn):
         req = urllib.request.Request(base + p, json.dumps(body).encode(), {"Content-Type": "application/json"})
         return json.loads(urllib.request.urlopen(req).read())
 
-    assert b"Photo Cleaner" in get("/")
+    assert b"Framekeep" in get("/")
     summary = json.loads(get("/api/summary"))
     assert summary["total_items"] == 27 and summary["exact_copy_bytes"] > 0
     vids = json.loads(get("/api/videos"))

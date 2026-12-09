@@ -11,8 +11,8 @@ targets:
     info:
       path: Info.plist
       properties:
-        CFBundleDisplayName: Photo Cleaner
-        CFBundleName: Photo Cleaner
+        CFBundleDisplayName: Framekeep
+        CFBundleName: Framekeep
         CFBundleShortVersionString: "1.0"
         CFBundleVersion: "1"
         LSApplicationCategoryType: public.app-category.photography
@@ -20,7 +20,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: local.photocleaner.mac
-        PRODUCT_NAME: Photo Cleaner
+        PRODUCT_NAME: Framekeep
         SWIFT_VERSION: "5.0"
         # Signed with the same development identity every time, so macOS keeps the permission to read
         # the project folder across rebuilds instead of asking again after each one.

@@ -424,7 +424,7 @@ class Link:
     def _op_manifest(self, conn, header, payload):
         if self.device is None:
             # The phone may resume mid-list after the Mac restarted. An error makes
-            # Cleaner Link reconnect immediately and start the requested list afresh.
+            # Framekeep Link reconnect immediately and start the requested list afresh.
             self.need_manifest = True
             return {"error": "The Mac restarted. Reconnecting to refresh the library."}
         if self.batch_sources is not None:

@@ -107,7 +107,7 @@ final class Store: ObservableObject {
                     break
                 }
                 if i >= 60, brain?.isRunning != true { break }
-                if i == 30 { startHint = "Still starting. If macOS is asking whether Photo Cleaner may use files in your Documents folder, choose Allow." }
+                if i == 30 { startHint = "Still starting. If macOS is asking whether Framekeep may use files in your Documents folder, choose Allow." }
                 try? await Task.sleep(nanoseconds: 500_000_000)
             }
             starting = false
@@ -314,7 +314,7 @@ final class Store: ObservableObject {
             if let n = r?.reading, n > 0 {
                 say(link?.connected == true
                     ? "Reading \(n) from the phone, largest first (\(readingTime(n))). Start on what has arrived."
-                    : "\(n) are still on the phone. Open Cleaner Link there to read them.")
+                    : "\(n) are still on the phone. Open Framekeep Link there to read them.")
             }
             if s.key.hasPrefix("year:") {
                 from = "\(s.title)-01"
@@ -865,7 +865,7 @@ final class Store: ObservableObject {
         Task {
             guard let r = try? await post("api/process", body, ReadReply.self) else { return }
             if let e = r.error { problem = e } else if body["hold"] != nil { say("Paused. What is already read stays.") }
-            else { say(r.chosen == 0 ? "Nothing new to read there." : "Reading \(r.chosen ?? 0) items from the phone: \(what). Keep Cleaner Link open on the phone.") }
+            else { say(r.chosen == 0 ? "Nothing new to read there." : "Reading \(r.chosen ?? 0) items from the phone: \(what). Keep Framekeep Link open on the phone.") }
             link = try? await get("api/link", LinkStatus.self)
         }
     }

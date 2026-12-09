@@ -71,14 +71,14 @@ struct ContentView: View {
                     }
                 } else {
                     Section("Connect to your Mac") {
-                        Text("Open Photo Cleaner on your Mac and scan the code it shows.")
+                        Text("Open Framekeep on your Mac and scan the code it shows.")
                         if DataScannerViewController.isSupported {
                             Button("Scan the code") { scanning = true }
                         }
                         TextField("Or paste the pairing code", text: $code, axis: .vertical)
                             .textInputAutocapitalization(.never).autocorrectionDisabled()
                         Button("Connect") { bad = !agent.pair(code) }.disabled(code.isEmpty)
-                        if bad { Text("That is not a Photo Cleaner pairing code.").foregroundStyle(.red) }
+                        if bad { Text("That is not a Framekeep pairing code.").foregroundStyle(.red) }
                     }
                 }
             }
@@ -86,7 +86,7 @@ struct ContentView: View {
                       initial: true) { _, ready in
                 if ready { Task { await agent.storageNotifications.refreshPermission() } }
             }
-            .navigationTitle("Cleaner Link")
+            .navigationTitle("Framekeep Link")
             .sheet(isPresented: $scanning) {
                 Scanner { found in
                     scanning = false
@@ -185,8 +185,8 @@ private struct CleanupProgressView: View {
                     Text("To free space manually, open Photos → Recently Deleted and review the items. Permanently deleting them there is irreversible.")
                 }
                 Text(progress.waitingForStorage
-                     ? "Cleanup is paused. Keep Cleaner Link open after freeing space so the Mac can resume automatically."
-                     : "Keep Cleaner Link open. If cleanup pauses, it resumes automatically once enough space is available.")
+                     ? "Cleanup is paused. Keep Framekeep Link open after freeing space so the Mac can resume automatically."
+                     : "Keep Framekeep Link open. If cleanup pauses, it resumes automatically once enough space is available.")
                     .font(.footnote)
             }
         }
@@ -284,7 +284,7 @@ private struct StorageNotificationSettings: View {
     var body: some View {
         Section("Storage alerts") {
             if notifications.authorization == .denied {
-                Text("Notifications are off. Storage warnings appear here while Cleaner Link is open.")
+                Text("Notifications are off. Storage warnings appear here while Framekeep Link is open.")
                 Button("Open notification settings") {
                     if let url = URL(string: UIApplication.openNotificationSettingsURLString) { openURL(url) }
                 }
@@ -295,7 +295,7 @@ private struct StorageNotificationSettings: View {
                     Task { await notifications.refreshPermission() }
                 }
             } else {
-                Text("Keep Cleaner Link open to receive updates from the Mac. If iOS suspends the app, it checks for storage warnings when you return.")
+                Text("Keep Framekeep Link open to receive updates from the Mac. If iOS suspends the app, it checks for storage warnings when you return.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
         }

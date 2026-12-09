@@ -1,7 +1,8 @@
 [project]
 name = "photocleaner"
 version = "1.0.0"
-description = "Local photo and video cleaner: scan, group, review. Never modifies its input."
+description = "Framekeep: local photo and video review with approved iPhone cleanup."
+readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "numpy>=2.0",

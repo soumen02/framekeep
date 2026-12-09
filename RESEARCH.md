@@ -1,5 +1,7 @@
 # Research notes for the local photo cleaner
 
+> Historical research/design material. See the [current documentation](docs/README.md) for implemented features and validation status.
+
 **2 December 2026.** This is a review of primary documentation, published product workflows, one earlier design conversation, and local model/tool inventory. Competitor apps were not installed or timed. No personal media, Photos database, connected device, or iCloud account was inspected. The examples and performance targets in the plan are prospective.
 
 ## What established cleaners actually offer

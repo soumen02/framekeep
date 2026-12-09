@@ -60,7 +60,7 @@ class Coordinator:
             if include_results:
                 current["results"] = combine((status["results"], chunk["results"]))
             if not self.a.link.connected:
-                current.update(state="waiting_phone", message="Reopen Cleaner Link to continue the approved run.")
+                current.update(state="waiting_phone", message="Reopen Framekeep Link to continue the approved run.")
             return current
         return status
 
@@ -81,7 +81,7 @@ class Coordinator:
                     self.a.link.wake.set()
                 self.launch()
             else:
-                self.publish(conn, "waiting_phone", "Open Cleaner Link to continue this run.")
+                self.publish(conn, "waiting_phone", "Open Framekeep Link to continue this run.")
 
     def load(self, conn, row):
         self.id = row["id"]
@@ -135,9 +135,9 @@ class Coordinator:
             if a.thread and a.thread.is_alive():
                 return {"error": "A batch is already running."}
             if not a.link.connected or not batches.supported(a.link.device) or not a._can_change(a.link.device):
-                return {"error": "Connect an updated Cleaner Link to approve this run."}
+                return {"error": "Connect an updated Framekeep Link to approve this run."}
             if a.link.need_manifest or a.link.bad_lists:
-                return {"error": "Wait for Cleaner Link to finish reading the library, then review again."}
+                return {"error": "Wait for Framekeep Link to finish reading the library, then review again."}
             conn.execute("BEGIN IMMEDIATE")
             plan, manifest = scope.capture(conn, a)
             if token != plan["review_token"]:
@@ -180,11 +180,11 @@ class Coordinator:
     def alert(self, device):
         current = self.snapshot["storage_alert"]
         if device == "iPhone":
-            message = "The next transfer needs more room in Cleaner Link’s iPhone storage budget."
+            message = "The next transfer needs more room in Framekeep Link’s iPhone storage budget."
             if self.snapshot["results"]["removed"]:
                 message += " In Photos → Recently Deleted, review the originals you are ready to erase permanently."
         else:
-            message = "Photo Cleaner is near its Mac workspace storage budget. Free space on the workspace volume."
+            message = "Framekeep is near its Mac workspace storage budget. Free space on the workspace volume."
         episode = current["id"] if current and current["device"] == device else uuid.uuid4().hex
         return {"id": episode, "device": device,
                 "message": message + " The run resumes automatically when the next transfer fits."}
@@ -229,14 +229,14 @@ class Coordinator:
         a, link = self.a, self.a.link
         with link.lock:
             if not link.connected or not link.device:
-                self.publish(conn, "waiting_phone", "Reopen Cleaner Link to continue the approved run.", self.snapshot["storage_alert"])
+                self.publish(conn, "waiting_phone", "Reopen Framekeep Link to continue the approved run.", self.snapshot["storage_alert"])
                 return
             if not batches.supported(link.device):
-                raise Stop("failed", "The reconnected phone needs an updated Cleaner Link.")
+                raise Stop("failed", "The reconnected phone needs an updated Framekeep Link.")
             if link.bad_lists >= 3:
-                raise Stop("failed", "Cleaner Link could not confirm a complete library listing.")
+                raise Stop("failed", "Framekeep Link could not confirm a complete library listing.")
             if link.need_manifest:
-                self.publish(conn, "refreshing", "Cleaner Link is refreshing the Photos library. Cleanup will continue automatically.", self.snapshot["storage_alert"])
+                self.publish(conn, "refreshing", "Framekeep Link is refreshing the Photos library. Cleanup will continue automatically.", self.snapshot["storage_alert"])
                 return
             if (link.fetch_queue or any(f.get("state") == "fetching" for f in link.fetches.values())
                     or conn.execute("SELECT 1 FROM shrink_job WHERE status='running' LIMIT 1").fetchone()):
@@ -288,7 +288,7 @@ class Coordinator:
                 if device:
                     self.storage_requirements = window["storage_requirements"]
                     alert = self.alert(device)
-                    # Cleaner Link shows Recently Deleted instructions for an iPhone
+                    # Framekeep Link shows Recently Deleted instructions for an iPhone
                     # alert. Only send that alert after an acknowledged removal.
                     actionable = device != "iPhone" or self.snapshot["results"]["removed"] > 0
                     self.publish(conn, "waiting_storage", alert["message"], alert if actionable else None)

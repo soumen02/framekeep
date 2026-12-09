@@ -1,5 +1,7 @@
 # Local Photo Cleaner: the plan
 
+> Historical plan. See the [current documentation](README.md). The app has no browser review UI and supports bounded runs without a permanent Mac archive.
+
 Written 3 December 2026, updated 4 December. This is the single plan. It merges Codex's proposal (`CODEX_PLAN.md`, `docs/codex-synthesis/`) and Claude's (`docs/claude/`) and applies the owner's answers of 3 December. Those folders stay as background; where they disagree with this file, this file wins.
 
 ## What is being built

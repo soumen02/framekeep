@@ -153,8 +153,8 @@ class Handler(BaseHTTPRequestHandler):
         conn = db.connect(self.workspace)
         try:
             if url.path == "/":
-                return self._send(b"<!doctype html><title>Photo Cleaner</title><body style='font:16px system-ui;margin:3em'>"
-                                  b"The review screens live in the Photo Cleaner app. This address only serves it data.",
+                return self._send(b"<!doctype html><title>Framekeep</title><body style='font:16px system-ui;margin:3em'>"
+                                  b"The review screens live in the Framekeep app. This address only serves it data.",
                                   "text/html; charset=utf-8")
             if m := re.fullmatch(r"/(view|strip|skim)/(\d+)", url.path):
                 row = conn.execute("SELECT key FROM asset WHERE id=?", (m.group(2),)).fetchone()
@@ -643,7 +643,7 @@ def serve(workspace: Path, port: int = 8765, link_port: int | None = None):
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
-            raise RuntimeError("Another Photo Cleaner engine is using this workspace.") from exc
+            raise RuntimeError("Another Framekeep engine is using this workspace.") from exc
         handler = type("H", (Handler,), {"workspace": workspace, "link": None})
         httpd = ReviewServer(("127.0.0.1", port), handler, bind_and_activate=False)
         httpd.workspace_lock = lock

@@ -693,7 +693,7 @@ extension Agent {
             case "merge": (reply, payload) = try mergeInto(cmd, reply)
             case "import_video": reply.merge(try importVideo(cmd)) { $1 }
             case "delete": reply.merge(try remove(cmd)) { $1 }
-            default: throw Refusal(text: "This version of Cleaner Link does not know that change.")
+            default: throw Refusal(text: "This version of Framekeep Link does not know that change.")
             }
             if reply["ok"] == nil { reply["ok"] = true }
         } catch {

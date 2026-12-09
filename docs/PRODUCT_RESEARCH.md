@@ -1,5 +1,7 @@
 # Where to take Local Photo Cleaner
 
+> Historical research/design material. See the [current documentation](README.md) for implemented features and validation status.
+
 Research and design brief · 4 December 2026
 
 **Build a native Mac workspace where you can finish one photographic decision at a time.** The phone supplies the assets, the Mac finds opportunities and shows the differences, and the tray records exactly what you approved. Three decisions deserve first-class treatment: which shots capture a moment, which clips are worth shrinking, and which photos belong together in an album. Each needs its own evidence and controls.

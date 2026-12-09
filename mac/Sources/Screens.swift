@@ -478,17 +478,17 @@ struct ApplySheet: View {
 
     @ViewBuilder private func choices(_ p: ApplyPlan) -> some View {
         if !p.connected {
-            Label("The phone is not connected. Open Cleaner Link on the phone and keep it on screen.", systemImage: "iphone.slash").foregroundStyle(.orange)
+            Label("The phone is not connected. Open Framekeep Link on the phone and keep it on screen.", systemImage: "iphone.slash").foregroundStyle(.orange)
         }
         if p.needs_phone_update == true {
-            Label("Install the current Cleaner Link build on the iPhone to use this Apply mode.", systemImage: "arrow.down.app").foregroundStyle(.orange)
+            Label("Install the current Framekeep Link build on the iPhone to use this Apply mode.", systemImage: "arrow.down.app").foregroundStyle(.orange)
         }
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 if !selection.archive {
-                    Text("Approve once for all selected items below. Photo Cleaner processes them in small batches while the Mac app stays open. You can close this review. Keep Cleaner Link open on the iPhone for transfers and deletion prompts.")
+                    Text("Approve once for all selected items below. Framekeep processes them in small batches while the Mac app stays open. You can close this review. Keep Framekeep Link open on the iPhone for transfers and deletion prompts.")
                         .font(.callout)
-                    Text("Storage warnings appear in the main window. Allow Mac notifications to receive them while Photo Cleaner is in the background.")
+                    Text("Storage warnings appear in the main window. Allow Mac notifications to receive them while Framekeep is in the background.")
                         .font(.caption).foregroundStyle(.secondary)
                     if let room = p.phone_room, let mac = p.mac_room {
                         Text("Available for processing · \(sizeText(room)) on iPhone · \(sizeText(mac)) on Mac.")
@@ -678,7 +678,7 @@ struct PhoneView: View {
                         Tile(value: sizeText(l.scratch_bytes), caption: "of originals on this Mac right now (limit \(sizeText(l.scratch_budget)); oldest are dropped first)")
                     }
                     if l.connected != true {
-                        Label("The companion app has stopped answering. Open Cleaner Link on the phone and keep it on screen. Everything analysed so far is kept.", systemImage: "exclamationmark.triangle")
+                        Label("The companion app has stopped answering. Open Framekeep Link on the phone and keep it on screen. Everything analysed so far is kept.", systemImage: "exclamationmark.triangle")
                             .foregroundStyle(.orange)
                     }
                     Card {
@@ -704,7 +704,7 @@ struct PhoneView: View {
                         .padding(8).background(.white, in: RoundedRectangle(cornerRadius: 8))
                 }
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("1. Open **Cleaner Link** on the iPhone.")
+                    Text("1. Open **Framekeep Link** on the iPhone.")
                     Text("2. Tap **Scan the code** and point it here.")
                     Text("3. For photo access, choose **Limit Access** to try a few items, or full access for the whole library.")
                     Text("4. Keep the app open on the phone while the Mac works.")

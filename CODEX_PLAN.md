@@ -1,5 +1,7 @@
 # Local iPhone Photo Cleaner
 
+> Historical proposal. See [current Framekeep documentation](docs/README.md) for implemented features and setup.
+
 **Design proposal · 2 December 2026 · for review before implementation**
 
 **Yes, this is feasible.** I would start on your Mac with a folder of copied photos and videos. The first useful result should be a screen where you can compare a burst, put its keepers into a draft album, and watch a smaller version of a large video alongside the original. You should be able to close the app, reopen it, change every decision, and find every source file intact.

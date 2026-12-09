@@ -1,5 +1,7 @@
 # Acceptance tests for the local photo cleaner
 
+> Historical research/design material. See the [current documentation](docs/README.md) for implemented features and validation status.
+
 **Status: proposed tests, 2 December 2026.** No app has been implemented. No personal photos have been used, deleted, converted or uploaded. Run these cases against the Codex and Claude designs before choosing a build. Retain the same fixture manifest, review tasks and scorecard for both prototypes.
 
 ## Safe environments and fixtures

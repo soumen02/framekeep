@@ -64,7 +64,7 @@ struct HomeView: View {
                 .padding(.top, 4)
             }
             if let n = p.edits_unread, n > 0 {
-                Label("\(n) edited videos have not said yet what was edited in them. That comes over, a moment each, while Cleaner Link is open on the phone.",
+                Label("\(n) edited videos have not said yet what was edited in them. That comes over, a moment each, while Framekeep Link is open on the phone.",
                       systemImage: "hourglass")
                     .font(.callout).foregroundStyle(.secondary).padding(.top, 4)
             }
@@ -94,19 +94,19 @@ struct HomeView: View {
         if let l = store.link, l.enabled {
             let on = l.connected == true
             if (l.queued ?? 0) > 0 {
-                Label(on ? "Reading from the phone: \(l.queued ?? 0) to go, largest first. Keep Cleaner Link open there. You can work on what has arrived."
-                                  : "\(l.queued ?? 0) items are waiting to be read. Open Cleaner Link on the phone.",
+                Label(on ? "Reading from the phone: \(l.queued ?? 0) to go, largest first. Keep Framekeep Link open there. You can work on what has arrived."
+                                  : "\(l.queued ?? 0) items are waiting to be read. Open Framekeep Link on the phone.",
                       systemImage: on ? "arrow.down.circle" : "iphone.slash")
                     .font(.callout).foregroundStyle(on ? Color.secondary : Color.orange)
             } else if !on, (l.held ?? 0) > 0 {
-                Label("The iPhone is not connected. Open Cleaner Link there before starting something new.", systemImage: "iphone.slash")
+                Label("The iPhone is not connected. Open Framekeep Link there before starting something new.", systemImage: "iphone.slash")
                     .font(.callout).foregroundStyle(.orange)
             } else if let n = l.edits_left, n > 0, on {
                 Label("Everything is read. Now asking the phone what was edited in \(n) videos, to tell the camera's own crops from your edits.", systemImage: "wand.and.stars")
                     .font(.callout).foregroundStyle(.secondary)
             } else if let n = l.frames_left, n > 0, l.stage == "making video frames" || !on {
                 Label(on ? "Everything is read. Now fetching larger frames for \(n) videos, biggest first, so you can look through them with the phone away."
-                         : "Everything is read, so you can work with the phone away. \(n) videos still have only small frames to look through; the larger ones come next time Cleaner Link is open.",
+                         : "Everything is read, so you can work with the phone away. \(n) videos still have only small frames to look through; the larger ones come next time Framekeep Link is open.",
                       systemImage: on ? "film.stack" : "checkmark.circle")
                     .font(.callout).foregroundStyle(.secondary)
             }

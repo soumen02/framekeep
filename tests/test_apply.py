@@ -758,7 +758,7 @@ def test_engine_restart_recovers_partial_jobs_preserving_pending_imports(w):
         running.write_bytes(b"working")
         w.conn.execute("UPDATE shrink_job SET status='running'")
         w.conn.commit()
-        with pytest.raises(RuntimeError, match="Another Photo Cleaner engine"):
+        with pytest.raises(RuntimeError, match="Another Framekeep engine"):
             server.serve(w.ws, 0)
         assert running.exists() and w.conn.execute("SELECT status FROM shrink_job").fetchone()[0] == "running"
     finally:

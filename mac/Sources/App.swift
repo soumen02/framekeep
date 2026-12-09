@@ -9,7 +9,7 @@ struct PhotoCleanerApp: App {
     @StateObject private var store = Store()
 
     var body: some Scene {
-        Window("Photo Cleaner", id: "main") {
+        Window("Framekeep", id: "main") {
             RootView()
                 .environmentObject(store)
                 .frame(minWidth: 1100, minHeight: 700)
@@ -123,7 +123,7 @@ struct RootView: View {
         .sheet(isPresented: $store.applying) { ApplySheet().environmentObject(store) }
         .sheet(item: $store.bulkAsk) { BulkSheet(bulk: $0).environmentObject(store) }
         .sheet(item: $store.detailsFor) { DetailsSheet(asset: $0).environmentObject(store) }
-        .alert("Photo Cleaner", isPresented: Binding(get: { store.problem != nil }, set: { if !$0 { store.problem = nil } })) {
+        .alert("Framekeep", isPresented: Binding(get: { store.problem != nil }, set: { if !$0 { store.problem = nil } })) {
             Button("OK") { store.problem = nil }
         } message: { Text(store.problem ?? "") }
         .alert(overrideTitle, isPresented: Binding(get: { store.overrideAsk != nil }, set: { if !$0 { store.overrideAsk = nil } })) {
