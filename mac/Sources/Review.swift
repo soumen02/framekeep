@@ -64,7 +64,7 @@ struct ReviewView: View {
                   ("1–\(max(a.options?.count ?? 1, 1))", "compression"), ("0", "none"), ("T", "trial"), ("C", "compare")]
         }
         else { k += [("Space", a.kind == "live" ? "play" : "zoom"), ("⇧ arrows", "pan")] }
-        return k + [("Z", "undo"), ("Esc", "back")]
+        return k + [("⌘C", "copy picture"), ("I", "copy ID"), ("Z", "undo"), ("Esc", "back")]
     }
 
     private func header(_ unit: ReviewUnit) -> some View {
@@ -80,6 +80,14 @@ struct ReviewView: View {
                 }
                 if session.grouped, !unit.reason.isEmpty {
                     Text(unit.reason).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            // How the clip in front was shot, where it is always in view.
+            if let tags = session.focused.tags, !tags.isEmpty {
+                HStack(spacing: 5) {
+                    ForEach(tags, id: \.self) { t in
+                        Badge(t, t == "cropped by camera" ? .orange : t.hasPrefix("edited") ? .purple : ["Quick video", "Cinematic", "Slo-mo", "Time-lapse", "Screen recording", "ProRes", "Spatial"].contains(t) ? .blue : .secondary)
+                    }
                 }
             }
             Spacer()
@@ -140,11 +148,15 @@ struct ReviewView: View {
                     ForEach(Array(unit.members.enumerated()), id: \.element.id) { i, m in
                         MediaTile(asset: m, selected: i == session.focus,
                                   star: choosing ? mine.contains(m.id) : m.id == unit.keeper,
-                                  going: chosen && !mine.contains(m.id))
+                                  going: chosen && !mine.contains(m.id), small: true)
                             .frame(width: 74, height: 74)
                             .id(m.id)
                             .onTapGesture { store.focusMember(i) }
-                            .contextMenu { if session.grouped { KeepMenu(asset: m, members: unit.members) } }
+                            .contextMenu {
+                                if session.grouped, unit.members.count > 1 { KeepMenu(asset: m, members: unit.members) } else { ChoiceMenu(asset: m) }
+                                Divider()
+                                PictureMenu(asset: m)
+                            }
                     }
                 }
                 .padding(.horizontal, 12).padding(.vertical, 8)
@@ -221,6 +233,7 @@ struct ReviewPane: View {
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: 8))
+            .contextMenu { ChoiceMenu(asset: asset); Divider(); PictureMenu(asset: asset) }
             .overlay { if active, player == nil, frames != nil { skim } }
             .overlay(alignment: .topLeading) { banner(d) }
             .overlay(alignment: .bottomLeading) { if active, player == nil { place } }
@@ -243,10 +256,16 @@ struct ReviewPane: View {
                 HStack(spacing: 6) {
                     if star { Image(systemName: "star.fill").foregroundStyle(.yellow) }
                     Text(asset.key).font(.callout.weight(.medium)).lineLimit(1).truncationMode(.middle)
+                    Button { store.copyID([asset]) } label: {
+                        Text(verbatim: "#\(asset.id)").font(.caption.monospaced()).foregroundStyle(.secondary)
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(Color.gray.opacity(0.16), in: Capsule())
+                    }
+                    .buttonStyle(.plain).help("This item's ID. Click to copy it (I), then paste it wherever you want to point at this one.")
                     if let caption { Badge(caption, .yellow) }
                     if let n = asset.note { Badge(n, .green) }
                     if asset.favorite == 1 { Badge("favourite", .pink) }
-                    if asset.edited == 1 { Badge("edited") }
+                    if asset.edited == 1, !asset.isVideo { Badge("edited") }
                     ForEach(asset.albums ?? [], id: \.self) { Badge($0) }
                 }
                 Text([asset.facts, asset.codec?.uppercased(), dateText(asset.taken_at), asset.sharp.map { "sharpness \(Int($0))" }]
@@ -352,7 +371,7 @@ struct ReviewPane: View {
         case "remove": d?.source == "preticked" ? "DELETE · exact copy, ticked for you" : "DELETE"
         case "protect": "LOCKED"
         case "keep": compact ? nil : "KEEP"
-        case "shrink": (store.chosenOption(asset) == "asis" ? "EDITED VERSION ONLY" : "COMPRESS")
+        case "shrink": (store.chosenOption(asset) != "asis" ? "COMPRESS" : asset.flag == "edited" ? "EDITED VERSION ONLY" : "ONLY THE VERSION YOU SEE")
             + (asset.option(store.chosenOption(asset)).map { " → \(sizeText($0.est_bytes))" } ?? "")
         default: going ? "NOT STARRED · on its way out" : nil
         }
@@ -376,10 +395,9 @@ struct OptionsPanel: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Compression").font(.headline)
-                Text("Now \(sizeText(asset.bytes)) · \(classLabel(asset.video_class))").font(.caption).foregroundStyle(.secondary)
-                if asset.flag != nil, let shown = asset.rendered_bytes {
-                    Label("The phone keeps two files for this clip: the unedited original (\(sizeText(asset.bytes - shown))) and the edited version you see (\(sizeText(shown))). It is left alone unless you pick an option here. Every option keeps only the edited version, so the edit can no longer be undone in Photos.",
-                          systemImage: "flag.fill")
+                Text("Now \(sizeText(asset.bytes)) · \(asset.flag == "cropped" ? "Quick video, cropped by the camera" : classLabel(asset.video_class))").font(.caption).foregroundStyle(.secondary)
+                if let text = asset.flagText {
+                    Label(text, systemImage: "flag.fill")
                         .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true).padding(.vertical, 4)
                 }
                 if (asset.options ?? []).isEmpty {
@@ -394,7 +412,7 @@ struct OptionsPanel: View {
                             on: chosen == o.key, dim: !o.worth) { store.chooseOption(asset, o.key) }
                         job(o)
                     }
-                    Text("Sizes are estimates until a trial copy is made. The original on the phone is not touched until you apply, and removing it is a separate approval.")
+                    Text("Sizes are estimates until a trial copy is made. Apply keeps the original unless you select removal after the copy is verified.")
                         .font(.caption2).foregroundStyle(.secondary).padding(.top, 4)
                     Button("Make a trial copy (T)") { store.trial(asset) }.controlSize(.small)
                 }

@@ -22,7 +22,7 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from PIL import Image, ImageOps
 
-from . import db, groups, log, media, scan
+from . import batches, db, groups, log, media, scan, trial_hold
 
 RENDITION_BATCH = 16
 FRAMES_BATCH = 4           # clips per request for the larger frames used to look through a video offline
@@ -74,6 +74,12 @@ def lan_addresses() -> list[str]:
     return out
 
 
+# Edited videos whose record of the edit has not been read yet, largest first.
+EDIT_RECORDS = ("SELECT a.id, a.key, r.idx FROM asset a JOIN resource r ON r.asset_id=a.id AND r.role='adjustment_data' "
+                "WHERE a.origin='phone' AND a.kind='video' AND a.analysed=1 AND a.edited=1 AND a.edit_by IS NULL "
+                "ORDER BY a.bytes DESC LIMIT 8")
+
+
 def phone_video_class(subtypes: str, edited: bool, v: dict) -> str:
     codec = (v.get("codec") or "").lower()
     if edited:
@@ -116,22 +122,29 @@ class Link:
         self.aes = AESGCM(base64.urlsafe_b64decode(key))
         self.device: dict | None = None
         self.last_seen = 0.0
+        self.last_change_ping = 0.0
         self.need_manifest = False
         self.pages: list[dict] = []
         self.stage = "waiting"
         self.fetch_queue: deque[int] = deque()
         self.fetches: dict[int, dict] = {}
+        self.encoding_sources = Counter()
         self.attempts: Counter = Counter()
         self.since_build = 0
         self.dirty = False
         self.log: deque[str] = deque(maxlen=20)
         self.idle_wait = 20.0
+        self.batch_status = None
+        self.run_progress = None
+        self.batch_sources = None
+        self.batch_floor = batches.GB
         self.hellos = 0          # which connection of the phone app is the live one
         self.bad_lists = 0       # listings in a row that arrived incomplete
         # Changes on the phone, driven by apply.py: commands waiting to go, those already handed over,
         # the phone's answers, and files the phone may download (a smaller video copy).
         self.apply_queue: deque[dict] = deque()
         self.apply_sent: set[str] = set()
+        self.apply_connections: dict[str, int] = {}
         self.apply_results: dict[str, dict] = {}
         self.downloads: dict[str, Path] = {}
         # Items analysed by an earlier build have no larger view yet; ask the phone for it again.
@@ -173,7 +186,9 @@ class Link:
         self.last_seen = time.time()
         op = header.get("op")
         if op == "poll":
-            return self.seal(self._poll())
+            if self.device is not None and isinstance(header.get("batch_room"), int):
+                self.device["batch_room"] = header["batch_room"]
+            return self.seal(self._progress_reply(self._poll()))
         conn = db.connect(self.ws)
         try:
             with self.lock:
@@ -181,10 +196,21 @@ class Link:
                 reply = fn(conn, header, payload) if fn else {"error": f"unknown op {op}"}
                 conn.commit()
             if isinstance(reply, tuple):  # a reply that carries bytes as well as a header
-                return self.seal(*reply)
-            return self.seal(reply or {"ok": True})
+                return self.seal(self._progress_reply(reply[0]), reply[1])
+            return self.seal(self._progress_reply(reply or {"ok": True}))
         finally:
             conn.close()
+
+    def _progress_status(self):
+        run_progress = self.run_progress
+        return run_progress() if run_progress else self.batch_status
+
+    def _progress_reply(self, reply):
+        status = self._progress_status()
+        if status is None:
+            return reply
+        return {"bounded": self.batch_sources is not None, **reply, "batch_progress": {"message": status["message"], "state": status["state"],
+                                            **status["progress"], **{k: status[k] for k in ("run_id", "storage_alert", "video_estimate") if k in status}}}
 
     def _poll(self) -> dict:
         # The phone waits up to a minute for an answer. This always answers well inside that, or the
@@ -204,6 +230,8 @@ class Link:
             conn = db.connect(self.ws)
             try:
                 with self.lock:
+                    if mine != self.hellos:
+                        return {"cmd": "wait"}
                     cmd = self._next(conn)
                     conn.commit()
             finally:
@@ -214,9 +242,46 @@ class Link:
             left = deadline - time.monotonic()
             if cmd or left <= 0:
                 return cmd or {"cmd": "wait"}
+            status = self._progress_status()
+            if self.batch_sources is not None or (status and status["state"] == "waiting_storage"):
+                self.wake.wait(min(1, left))
+                return {"cmd": "wait"}
             self.wake.wait(left)
 
+    @staticmethod
+    def _current_choices(conn, cmd):
+        tokens = cmd.pop("_whole_tokens", [])
+        memberships = cmd.pop("_whole_memberships", [])
+        if tokens:
+            from . import scope, whole_groups
+            current = {g["token"]: g for g in whole_groups.reviewed(conn) if g["confirmed"]}
+            if any(t not in current for t in tokens):
+                return False
+            keys = {c[0] for t in tokens for c in current[t]["choices"]}
+            expected = [g for g in memberships if any(m[0] in keys for m in g[1])]
+            if not keys.issubset(cmd["ids"]) or scope._groups(conn, keys) != expected:
+                return False
+        choices = cmd.pop("_choices", {})
+        preset = cmd.pop("_preset", None)
+        for key, expected in choices.items():
+            row = conn.execute("SELECT a.id,d.action,d.preset,r.new_key,r.out_sha256,r.state,r.preset AS saved_preset "
+                               "FROM asset a LEFT JOIN decision d ON d.asset_id=a.id "
+                               "LEFT JOIN replacement r ON r.asset_key=a.key AND r.src_fingerprint=a.fingerprint "
+                               "WHERE a.key=? AND a.origin='phone'", (key,)).fetchone()
+            if not row or trial_hold.held(conn, row["id"]):
+                return False
+            if expected == "replacement":
+                if (row["action"] in ("keep", "protect") or row["state"] != "verified"
+                        or row["new_key"] != cmd["survivors"][key] or row["out_sha256"] != cmd["digests"][key]
+                        or (row["action"] == "shrink" and row["preset"] not in (None, row["saved_preset"]))):
+                    return False
+            elif row["action"] != expected or (expected == "shrink" and row["preset"] not in (None, preset)):
+                return False
+        return True
+
     def _next(self, conn) -> dict | None:
+        if self.batch_sources is not None and not batches.supported(self.device):
+            return None
         while self.fetch_queue:
             aid = self.fetch_queue.popleft()
             row = conn.execute("SELECT key FROM asset WHERE id=?", (aid,)).fetchone()
@@ -224,11 +289,25 @@ class Link:
                 self.fetches.pop(aid, None)
                 continue
             self.fetches[aid].update(state="fetching")
-            return {"cmd": "fetch", "id": row["key"], "idx": self.fetches[aid]["idx"]}
+            return {"cmd": "fetch", "id": row["key"], "idx": self.fetches[aid]["idx"],
+                    **({"bounded": True} if self.batch_sources is not None else {})}
         if self.apply_queue:  # an approved change goes ahead of any further reading
             cmd = self.apply_queue.popleft()
+            if not self._current_choices(conn, cmd):
+                self.apply_results[cmd["step"]] = {"ok": False, "changed_before_send": True,
+                                                    "error": "A reviewed choice changed before this step was sent."}
+                return None
+            # Commit these claims in the poll transaction before any write is handed to the phone.
+            # Queued but uncollected work is safe to select after an engine restart.
+            conn.executemany("INSERT OR IGNORE INTO run_attempt(run_id,kind,asset_key,album_id,batch_id) "
+                             "VALUES(?,?,?,?,?)", cmd.pop("_run_attempts", ()))
             self.apply_sent.add(cmd["step"])
+            self.apply_connections[cmd["step"]] = self.hellos
+            if self.batch_sources is not None:
+                cmd["bounded"] = True
             return cmd
+        if self.batch_sources is not None:
+            return None
         if self.need_manifest:
             self.stage, self.pages = "listing", []
             return {"cmd": "manifest"}
@@ -254,6 +333,8 @@ class Link:
         if items:
             self.stage = "checking for exact copies"
             return {"cmd": "hash", "items": items}
+        if cmd := self._edits(conn):
+            return cmd
         if cmd := self._frames(conn):
             return cmd
         if self.dirty or self.stage != "ready":
@@ -261,6 +342,24 @@ class Link:
             self.dirty, self.since_build = False, 0
             log.event("link", "caught up", **self.counts(conn))
         self.stage = "ready"
+        return None
+
+    def _edits(self, conn) -> dict | None:
+        """Ask for the small record of what was edited, for each video the phone lists as edited.
+
+        About a thousand bytes each. It tells a clip the Camera cropped by itself from one you edited
+        by hand, which the listing alone cannot."""
+        busy = {a for a, s in self.fetches.items() if s.get("state") in ("queued", "fetching")}
+        for row in conn.execute(EDIT_RECORDS).fetchall():
+            if row["id"] in busy:
+                continue
+            self.attempts["edit:" + row["key"]] += 1
+            if self.attempts["edit:" + row["key"]] > 3:  # the phone never produced it
+                conn.execute("UPDATE asset SET edit_by='?', edit_ops='?' WHERE id=?", (row["id"],))
+                continue
+            self.stage = "reading what was edited"
+            self.fetches[row["id"]] = {"state": "fetching", "idx": [row["idx"]], "received": 0, "edit": True}
+            return {"cmd": "fetch", "id": row["key"], "idx": [row["idx"]]}
         return None
 
     def _frames(self, conn) -> dict | None:
@@ -304,7 +403,14 @@ class Link:
         if source not in (None, "phone") or conn.execute("SELECT 1 FROM asset WHERE origin='folder'").fetchone():
             return {"error": "This workspace holds a folder scan. Start the Mac app with a different workspace."}
         db.set_meta(conn, "source", "phone")
-        self.device = {k: header.get(k) for k in ("name", "model", "os", "access", "free", "capacity", "app")}
+        self.device = {k: header.get(k) for k in ("name", "model", "os", "access", "free", "capacity", "app", "batch_protocol")}
+        if isinstance(header.get("batch_room"), int):
+            self.device["batch_room"] = header["batch_room"]
+        for aid, state in self.fetches.items():
+            if state.get("state") == "fetching":
+                state.update(state="queued", base=0, received=0)
+                if aid not in self.fetch_queue:
+                    self.fetch_queue.append(aid)
         db.set_meta(conn, "device", json.dumps(self.device))
         self.need_manifest = self.need_manifest or not self._unchanged(conn, header.get("stamp"))
         self.hellos += 1
@@ -316,6 +422,14 @@ class Link:
         return {"ok": True, "mac": socket.gethostname()}
 
     def _op_manifest(self, conn, header, payload):
+        if self.device is None:
+            # The phone may resume mid-list after the Mac restarted. An error makes
+            # Cleaner Link reconnect immediately and start the requested list afresh.
+            self.need_manifest = True
+            return {"error": "The Mac restarted. Reconnecting to refresh the library."}
+        if self.batch_sources is not None:
+            self.need_manifest = True
+            return {"ok": True}
         self.pages += json.loads(payload)
         if header.get("last"):
             # The phone says how many items it holds. A list that arrives short must never be
@@ -354,6 +468,8 @@ class Link:
             if key in known and known[key]["fingerprint"] == fp:
                 conn.execute("UPDATE asset SET favorite=?, albums=?, subtypes=? WHERE id=?", (*light, known[key]["id"]))
                 continue
+            if key in known:
+                self._clear_cached_asset(conn, known[key]["id"])
             if key in known:  # changed on the phone since it was reviewed: earlier choices no longer apply
                 conn.execute("DELETE FROM asset WHERE id=?", (known[key]["id"],))
             main = next((r for r in res if r["type"] in ("photo", "video")), res[0] if res else {})
@@ -375,11 +491,30 @@ class Link:
             "UPDATE asset SET album_refs=? WHERE key=? AND origin='phone'",
             [(json.dumps(rec.get("album_refs", [])), rec["id"]) for rec in records if "id" in rec])
         gone = [known[k]["id"] for k in known if k not in seen]
-        conn.executemany("DELETE FROM asset WHERE id=?", [(i,) for i in gone])
         for i in gone:
-            shutil.rmtree(self.ws / "scratch" / str(i), ignore_errors=True)
+            self._clear_cached_asset(conn, i)
+        conn.executemany("DELETE FROM asset WHERE id=?", [(i,) for i in gone])
         self.log.append(f"Library listed: {len(seen)} items, {len(gone)} no longer visible.")
         log.event("link", "library listed", items=len(seen), gone=len(gone))
+
+    def _clear_cached_asset(self, conn, aid):
+        # SQLite can reuse a deleted row ID, including when an item's revision changes.
+        self.cancel_fetch(aid)
+        shutil.rmtree(self.ws / "scratch" / str(aid), ignore_errors=True)
+        for r in conn.execute("SELECT out_path FROM shrink_job WHERE asset_id=? AND out_path IS NOT NULL "
+                              "AND out_path NOT IN (SELECT out_path FROM replacement WHERE out_path IS NOT NULL "
+                              "AND state IN ('sent','ambiguous'))", (aid,)):
+            path = Path(r[0])
+            if path.parent == self.ws / "derived":
+                path.unlink(missing_ok=True)
+
+    def cancel_fetch(self, aid):
+        with self.lock:
+            if aid in self.fetch_queue:
+                self.fetch_queue.remove(aid)
+            self.fetches.pop(aid, None)
+            for part in (self.ws / "scratch" / str(aid)).glob("*.part"):
+                part.unlink(missing_ok=True)
 
     def _decide_wanted(self, conn) -> None:
         """Newly listed items are read straight away, unless you asked to choose, or there are a great many.
@@ -503,7 +638,17 @@ class Link:
         if not row:
             return
         aid, idx = row["id"], int(header["idx"])
-        res = conn.execute("SELECT filename FROM resource WHERE asset_id=? AND idx=?", (aid, idx)).fetchone()
+        state = self.fetches.get(aid)
+        if not state or state.get("state") not in ("queued", "fetching") or idx not in state["idx"]:
+            return {"error": "This file is no longer requested."}
+        res = conn.execute("SELECT filename,bytes,sha256 FROM resource WHERE asset_id=? AND idx=?", (aid, idx)).fetchone()
+        if self.batch_sources is not None:
+            end = int(header.get("offset", 0)) + len(payload)
+            if (not res or res["bytes"] != self.batch_sources.get(aid) or not 0 < end <= res["bytes"]
+                    or header.get("total") != res["bytes"] or bool(header.get("last")) != (end == res["bytes"])):
+                return {"error": "The file no longer matches the size reserved for this batch."}
+            if shutil.disk_usage(self.ws).free < self.batch_floor + len(payload):
+                return {"error": "The Mac reached the free-space floor for this batch."}
         final = self._scratch_file(aid, idx, res["filename"] if res else None)
         part = final.with_name(final.name + ".part")
         part.parent.mkdir(parents=True, exist_ok=True)
@@ -514,12 +659,12 @@ class Link:
             return {"error": "out of order"}
         with open(part, "ab") as f:
             f.write(payload)
-        state = self.fetches.setdefault(aid, {"idx": [idx]})
         state.update(received=state.get("base", 0) + offset + len(payload), total=header.get("total"))
         if header.get("last"):
             state["base"] = state.get("base", 0) + offset + len(payload)
             digest = media.sha256_file(part)
-            if digest != header.get("sha256"):
+            if digest != header.get("sha256") or (self.batch_sources is not None and res["sha256"]
+                                                   and res["sha256"] != digest):
                 part.unlink(missing_ok=True)
                 state.update(state="failed", error="The copy did not match the phone's checksum.")
                 log.problem("link", "checksum mismatch on fetch", asset=aid, idx=idx)
@@ -535,6 +680,18 @@ class Link:
             ok = not header.get("error")
             self.fetches[row["id"]].update(state="ready" if ok else "failed", error=header.get("error"))
             got = self.fetches[row["id"]]
+            if got.get("edit"):  # only its record of the edit was asked for: note what it says and keep nothing else
+                del self.fetches[row["id"]]
+                r = conn.execute("SELECT idx, filename FROM resource WHERE asset_id=? AND idx=?", (row["id"], got["idx"][0])).fetchone()
+                path = self._scratch_file(row["id"], r["idx"], r["filename"]) if r else None
+                if ok and path and path.is_file():
+                    conn.execute("UPDATE asset SET edit_by=?, edit_ops=? WHERE id=?", (*media.edit_record(path), row["id"]))
+                    path.unlink(missing_ok=True)
+                    try:
+                        path.parent.rmdir()   # nothing else of this item is on the Mac
+                    except OSError:
+                        pass
+                return
             (log.event if ok else log.problem)("link", "original fetched" if ok else "original not fetched",
                                                asset=row["id"], bytes=got.get("received"), why=header.get("error"))
 
@@ -560,7 +717,9 @@ class Link:
         result = dict(header)
         if payload:
             result["data"] = json.loads(payload)
-        self.apply_results[str(header.get("step"))] = result
+        step = str(header.get("step"))
+        if step in self.apply_sent:
+            self.apply_results[step] = result
 
     def _op_download(self, conn, header, payload):
         path = self.downloads.get(str(header.get("token")))
@@ -573,6 +732,7 @@ class Link:
         return {"total": size, "offset": offset, "last": offset + len(block) >= size}, block
 
     def _op_ping(self, conn, header, payload):
+        self.last_change_ping = time.monotonic()
         return {"ok": True}  # the phone is busy with a change, for example waiting for you to confirm a removal
 
     def _op_note(self, conn, header, payload):
@@ -592,21 +752,33 @@ class Link:
                 return path if path.is_file() else None
         return None
 
-    def request(self, conn, aid: int) -> dict:
-        """Ask the phone for an item's viewable files. Safe to call repeatedly."""
+    def request(self, conn, aid: int, every: bool = False, *, batch=False) -> dict:
+        """Ask the phone for an item's viewable files. Safe to call repeatedly.
+
+        With `every`, all of its files: the untouched original and the phone's record of what was
+        changed as well, for looking into what an "edited" item really holds."""
         with self.lock:
+            if self.batch_sources is not None and (not batch or aid not in self.batch_sources or every):
+                return {"state": "failed", "error": "Original downloads are reserved for the current Apply batch."}
             wanted = []
-            for role in ("photo", "video", "paired_video"):
+            for role in (("video",) if self.batch_sources is not None else ("photo", "video", "paired_video")):
                 for want in VIEW_ROLES[role]:
                     r = conn.execute("SELECT idx, filename FROM resource WHERE asset_id=? AND role=?",
                                      (aid, want)).fetchone()
                     if r:
                         wanted.append((r["idx"], self._scratch_file(aid, r["idx"], r["filename"])))
                         break
-            if wanted and all(p.is_file() for _, p in wanted):
+            if every:
+                wanted = [(r["idx"], self._scratch_file(aid, r["idx"], r["filename"])) for r in conn.execute(
+                    "SELECT idx, filename FROM resource WHERE asset_id=? ORDER BY idx", (aid,))]
+            if not wanted:
+                return {"state": "failed", "error": "No matching resource was listed on the phone."}
+            if all(p.is_file() for _, p in wanted):
                 os.utime(self.ws / "scratch" / str(aid))
                 return {"state": "ready"}
             cur = self.fetches.get(aid)
+            if cur and cur.get("state") == "ready":   # an earlier fetch that brought fewer files than are wanted now
+                cur = None
             if cur and cur.get("state") in ("queued", "fetching") and self.connected:
                 return {k: cur.get(k) for k in ("state", "received", "total")}
             if cur and cur.get("state") == "failed":  # report once, so asking again retries
@@ -622,8 +794,7 @@ class Link:
             return {"state": "queued"}
 
     def scratch_bytes(self) -> int:
-        root = self.ws / "scratch"
-        return sum(f.stat().st_size for f in root.rglob("*") if f.is_file()) if root.exists() else 0
+        return batches.file_bytes(self.ws / "scratch")
 
     def _evict(self) -> None:
         root = self.ws / "scratch"
@@ -632,6 +803,8 @@ class Link:
         dirs = sorted((d for d in root.iterdir() if d.is_dir()), key=lambda d: d.stat().st_mtime)
         total = self.scratch_bytes()
         busy = {str(a) for a, s in self.fetches.items() if s.get("state") in ("queued", "fetching")}
+        busy.update(str(a) for a in self.batch_sources or ())
+        busy.update(str(a) for a in self.encoding_sources)
         for d in dirs:
             if total <= SCRATCH_BUDGET * 0.8:
                 break
@@ -652,5 +825,6 @@ class Link:
                 "items": total, "analysed": done, "queued": counts["queued"], "held": counts["held"],
                 "frames_left": conn.execute("SELECT COUNT(*) FROM asset WHERE origin='phone' AND kind='video' "
                                             "AND analysed=1 AND frames IS NULL").fetchone()[0],
+                "edits_left": conn.execute(f"SELECT COUNT(*) FROM ({EDIT_RECORDS.replace(' LIMIT 8', '')})").fetchone()[0],
                 "policy": db.get_meta(conn, "process") or "all", "pairing": self.pairing_uri(),
                 "scratch_bytes": self.scratch_bytes(), "scratch_budget": SCRATCH_BUDGET, "log": list(self.log)}

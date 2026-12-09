@@ -51,10 +51,28 @@ struct HomeView: View {
                 Text("Your photos and videos take \(roomy(p.bytes)), in \(p.items) items.")
                     .font(.title3).foregroundStyle(.secondary)
             }
+            if let n = p.cropped_items, n > 0, let whole = p.cropped_bytes, let spare = p.cropped_spare {
+                // Nobody edited these. The Camera keeps the whole 4:3 frame behind every video shot from Photo mode.
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Label("\(n) quick videos take \(roomy(whole)) because the phone holds each one twice. They were shot from Photo mode, where the camera records the full 4:3 frame and keeps it behind the 16:9 clip you see. Keeping one copy of each, the one you see, gives back about \(roomy(spare)) with nothing re-encoded.",
+                          systemImage: "square.on.square")
+                        .font(.callout).foregroundStyle(.secondary).frame(maxWidth: 640, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+                    Button("Keep one copy of each…") { store.keepOneCopy() }.controlSize(.small)
+                        .help("You are told what goes and what comes back, then asked. Nothing changes on the phone until you apply.")
+                    Button("Show them") { store.showEdited(kind: "cropped") }.controlSize(.small)
+                }
+                .padding(.top, 4)
+            }
+            if let n = p.edits_unread, n > 0 {
+                Label("\(n) edited videos have not said yet what was edited in them. That comes over, a moment each, while Cleaner Link is open on the phone.",
+                      systemImage: "hourglass")
+                    .font(.callout).foregroundStyle(.secondary).padding(.top, 4)
+            }
             if let n = p.edited_items, n > 0, let whole = p.edited_bytes, let spare = p.edited_spare {
                 // Flagged, not hidden: these are yours to override.
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    Label("\(n) clips edited in Photos take \(roomy(whole)), because the phone keeps the unedited original beside each edited version. They are left alone unless you say otherwise. Keeping only the edited versions would give back about \(roomy(spare)) with nothing re-encoded.",
+                    Label("\(n) more clips take \(roomy(whole)) because the phone keeps an untouched original beside the version you see: clips you edited in Photos, Cinematic, and slow motion you adjusted. They are left alone unless you say otherwise. Keeping only the versions you see would give back about \(roomy(spare)) with nothing re-encoded."
+                          + ((p.single_items ?? 0) > 0 ? " \(p.single_items ?? 0) more (ProRes and plain slow motion, \(roomy(p.single_bytes ?? 0))) can be converted when you say so." : ""),
                           systemImage: "flag")
                         .font(.callout).foregroundStyle(.secondary).frame(maxWidth: 640, alignment: .leading).fixedSize(horizontal: false, vertical: true)
                     Button("Show them") { store.showEdited() }.controlSize(.small)
@@ -62,7 +80,7 @@ struct HomeView: View {
                 .padding(.top, 4)
             }
             if let locked = p.hdr_locked_bytes, let share = p.standard_share, locked > p.could_bytes / 4 {
-                Label("Roughly \(roomy(locked)) more is in clips this version leaves alone: edited in Photos, slow motion and ProRes. Of the \(p.videos_read ?? 0) clips read so far, \(Int((share * 100).rounded()))% by size can be compressed.",
+                Label("Roughly \(roomy(locked)) more is in clips that are left alone unless you say so: edited in Photos, Cinematic, slow motion and ProRes. Of the \(p.videos_read ?? 0) clips read so far, \(Int((share * 100).rounded()))% by size can be compressed.",
                       systemImage: "info.circle")
                     .font(.callout).foregroundStyle(.secondary).frame(maxWidth: 720, alignment: .leading).fixedSize(horizontal: false, vertical: true)
                     .padding(.top, 4)
@@ -83,6 +101,9 @@ struct HomeView: View {
             } else if !on, (l.held ?? 0) > 0 {
                 Label("The iPhone is not connected. Open Cleaner Link there before starting something new.", systemImage: "iphone.slash")
                     .font(.callout).foregroundStyle(.orange)
+            } else if let n = l.edits_left, n > 0, on {
+                Label("Everything is read. Now asking the phone what was edited in \(n) videos, to tell the camera's own crops from your edits.", systemImage: "wand.and.stars")
+                    .font(.callout).foregroundStyle(.secondary)
             } else if let n = l.frames_left, n > 0, l.stage == "making video frames" || !on {
                 Label(on ? "Everything is read. Now fetching larger frames for \(n) videos, biggest first, so you can look through them with the phone away."
                          : "Everything is read, so you can work with the phone away. \(n) videos still have only small frames to look through; the larger ones come next time Cleaner Link is open.",
@@ -159,12 +180,12 @@ struct Ledger: View {
     let plan: Plan
 
     private var parts: [(String, Int64, Color, String)] {
-        let rest = max(0, plan.bytes - plan.staged_bytes - plan.kept_bytes)
+        let rest = max(0, plan.bytes - plan.settled_bytes)
         return [
             ("freed", plan.freed_bytes, .green, "freed so far"),
             ("staged", plan.staged_bytes, .orange, "staged, waiting for Apply"),
             ("kept", plan.kept_bytes, Color.primary.opacity(0.45), "looked at and kept"),
-            ("rest", rest, Color.primary.opacity(0.1), "not looked at yet"),
+            ("rest", rest, Color.primary.opacity(0.1), "without a saved choice"),
         ]
     }
 

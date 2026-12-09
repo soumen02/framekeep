@@ -52,10 +52,17 @@ struct Asset: Codable, Identifiable, Hashable {
     var jobs: [Job]?
     var strip: Bool?
     var frames: String?     // larger frames from along a clip, held on this Mac: "count:across"
-    var flag: String?       // "edited": can be compressed, but only when you say so
-    var rendered_bytes: Int64?   // an edited clip's edited version; the rest of its size is the unedited original
+    var flag: String?       // "cropped", "edited", "cinematic", "slomo" or "prores": can be compressed, but only when you say so
+    var tags: [String]?     // how it was shot: Quick video, 1080p, 30 fps, H.264, cropped by camera
+    var rendered_bytes: Int64?   // the finished version of a clip the phone holds twice; the rest of its size is the original
     var origin: String?
     var analysed: Int?
+    var subtypes: String?
+    var camera: String?
+    var lat: Double?
+    var lon: Double?
+    var bitrate: Int?
+    var edit_by: String?
     /// Listed by the phone, but its picture has not been brought to the Mac yet.
     var pending: Bool { origin == "phone" && analysed == 0 }
 
@@ -122,6 +129,12 @@ struct Plan: Codable {
     var edited_items: Int?
     var edited_bytes: Int64?
     var edited_spare: Int64?
+    var cropped_items: Int?     // quick videos the Camera cropped by itself: two files each, and nobody edited them
+    var cropped_bytes: Int64?
+    var cropped_spare: Int64?
+    var edits_unread: Int?      // edited clips whose record of the edit has not come over from the phone yet
+    var single_items: Int?      // flagged clips with one file: ProRes, and slow motion nobody adjusted
+    var single_bytes: Int64?
     var sittings: [Sitting]
     var years: [YearRow]
 }
@@ -172,6 +185,14 @@ struct Summary: Codable {
     var exact_copy_bytes: Int64
     var shrink_estimate_bytes: Int64
     var groups: [String: Int]
+    var shot: [Shot]?       // the videos by how they were shot, largest first
+
+    struct Shot: Codable, Identifiable {
+        var label: String
+        var items: Int
+        var bytes: Int64
+        var id: String { label }
+    }
 }
 
 struct MonthRow: Codable, Identifiable {
@@ -209,6 +230,7 @@ struct LinkStatus: Codable {
     var queued: Int?
     var held: Int?
     var frames_left: Int?
+    var edits_left: Int?
     var policy: String?
     var pairing: String?
     var scratch_bytes: Int64?
@@ -240,6 +262,7 @@ struct Tray: Codable {
     var shrink_count: Int
     var shrink_bytes_measured: Int64
     var protected_count: Int
+    var confirmed_group_count: Int?
     var blocked_groups: [NamedRow]
     var albums: [NamedRow]
     var can_undo: Bool
@@ -344,6 +367,13 @@ func monthLabel(_ m: String) -> String {
 }
 
 struct ApplyPlan: Codable {
+    var small_batches_only: Bool?
+    var trial_held: Int?
+    var review_token: String?
+    var remaining: [String: Int]?
+    var deferred_reasons: [String: Int]?
+    var mac_room: Int64?
+    var phone_room: Int64?
     struct Removal: Codable, Identifiable {
         var id: Int
         var key: String
@@ -388,13 +418,35 @@ struct ApplyPlan: Codable {
     var albums: [Album]
     var shrinks: [Shrink]
     var replaced: [Replaced]
+    var whole_groups: [String: [Int]]?
     var blocked: [Blocked]
     var archive: Archive
     var phone_free: Int64?
 }
 
-struct ApplyStatus: Codable {
-    struct Progress: Codable {
+struct ApplySelection {
+    var albums = true
+    var copies = true
+    var removals = true
+    var replaced = false
+    var archive = false
+
+    func includesFutureOriginals(_ plan: ApplyPlan) -> Bool {
+        !archive && copies && !plan.shrinks.isEmpty
+    }
+
+    func kinds(_ plan: ApplyPlan) -> [String] {
+        var result: [String] = []
+        if albums, !plan.albums.isEmpty { result.append("album") }
+        if copies, !plan.shrinks.isEmpty { result.append("shrink") }
+        if removals, plan.removals.contains(where: { $0.blocked != true }) { result.append("remove") }
+        if replaced, !plan.replaced.isEmpty || includesFutureOriginals(plan) { result.append("replaced") }
+        return result
+    }
+}
+
+struct ApplyStatus: Codable, Equatable {
+    struct Progress: Codable, Equatable {
         var done: Int
         var total: Int
     }
@@ -402,7 +454,7 @@ struct ApplyStatus: Codable {
         var key: String?
         var why: String?
     }
-    struct Results: Codable {
+    struct Results: Codable, Equatable {
         var removed: Int?
         var albums: Int?
         var imported: Int?
@@ -410,15 +462,94 @@ struct ApplyStatus: Codable {
         var merged: Int?
         var failed: [Failure]?
     }
+    struct StorageAlert: Codable, Equatable {
+        var id: String
+        var device: String
+        var message: String
+    }
     struct Started: Codable {
+        var run_id: Int?
         var batch: Int?
         var error: String?
     }
     var batch: Int?
+    var run_id: Int?
+    struct VideoEstimate: Codable, Equatable {
+        var remaining_clips: Int
+        var remaining_source_bytes: Int64
+        var seconds: Int?
+    }
+    var video_estimate: VideoEstimate?
+    var storage_alert: StorageAlert?
     var state: String
+    var terminal: Bool { ["done", "failed", "cancelled"].contains(state) }
+    var detail: String {
+        var lines = [message].compactMap { $0 }.filter { !$0.isEmpty }
+        if let warning = storage_alert?.message, !lines.contains(warning) { lines.append(warning) }
+        return lines.joined(separator: "\n")
+    }
+    var title: String {
+        switch state {
+        case "waiting_storage": "Apply paused for storage"
+        case "refreshing": "Checking the Photos library"
+        case "preparing": "Preparing media"
+        case "waiting_phone": "Apply is waiting for your iPhone"
+        case "confirm_on_phone": "Confirm on your iPhone"
+        case "done": "Apply finished"
+        case "failed": "Apply failed"
+        case "cancelled": "Apply stopped"
+        default: "Applying to the iPhone"
+        }
+    }
     var message: String?
     var progress: Progress?
     var results: Results?
+}
+
+extension Asset {
+    /// A flagged clip the phone holds as two files: the untouched original and the version it shows.
+    var twoFiles: Bool { flag != nil && (rendered_bytes ?? 0) > 0 }
+    /// What saying yes to a flagged clip does until you choose otherwise: the gentlest option it has.
+    var gentle: VideoOption? { flag == nil ? nil : options?.first }
+
+    /// The few words on a tile that say why this clip is left alone.
+    var flagLabel: String {
+        switch flag {
+        case "cropped": "quick video · 2 files"
+        case "cinematic": "Cinematic · 2 files"
+        case "slomo": twoFiles ? "slo-mo · 2 files" : "slo-mo"
+        case "prores": "ProRes"
+        default: "edited · 2 files"
+        }
+    }
+
+    /// What this clip is, why it is left alone, and what every option gives up. Said before anything is chosen.
+    var flagText: String? {
+        guard let flag else { return nil }
+        let shown = rendered_bytes ?? 0
+        let pair = "(\(sizeText(bytes - shown))) and the version you see (\(sizeText(shown))). It is left alone unless you pick an option here. Every option keeps only the version you see, so "
+        switch flag {
+        case "cropped":
+            return "A quick video, shot from Photo mode. Nobody edited it: the camera recorded the full 4:3 frame (\(sizeText(bytes - shown))) and cropped it to the 16:9 clip you see (\(sizeText(shown))), and the phone keeps both. "
+                + "It is left alone unless you pick an option here. Every option keeps only the version you see, so the strips outside the crop go and it can no longer be un-cropped in Photos."
+        case "cinematic":
+            return "The phone keeps two files for this Cinematic clip: the original with its depth data " + pair
+                + "the focus and blur can no longer be changed in Photos."
+        case "slomo" where twoFiles:
+            return "The phone keeps two files for this slow-motion clip: the full-speed original " + pair
+                + "the slow part can no longer be moved or removed in Photos."
+        case "slomo":
+            return "A slow-motion clip, shot at \(Int((fps ?? 240).rounded())) frames a second. It is left alone unless you pick an option here. "
+                + "The first option keeps every frame, so it can still be slowed down. The slow part as you set it in Photos is not carried over, "
+                + "and whether Photos lists the new copy under Slo-mo has not been tried on your phone yet: apply one first and look."
+        case "prores":
+            return "A ProRes clip: a format made for editing, many times the size of a normal recording. It is left alone unless you pick an option here. "
+                + "Every option turns it into HEVC, the format the phone normally records in. Played back it should look the same; "
+                + "what goes is the extra room ProRes leaves for heavy colour work in an editor."
+        default:
+            return "The phone keeps two files for this clip: the unedited original " + pair + "the edit can no longer be undone in Photos."
+        }
+    }
 }
 
 func classLabel(_ c: String?) -> String {

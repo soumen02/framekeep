@@ -153,6 +153,36 @@ def ffprobe(path: Path) -> dict:
     return json.loads(out.stdout)
 
 
+def edit_record(path: Path) -> tuple[str, str]:
+    """Who edited an item and how, from the small record the phone keeps beside it: ('camera', 'Crop').
+
+    The Camera app writes one itself when it crops what the sensor saw to the shape you chose; Photos
+    writes one when you trim, crop or filter by hand. '?' where the record cannot be read."""
+    import plistlib
+    import zlib
+    try:
+        record = plistlib.loads(path.read_bytes())
+    except Exception:
+        return "?", "?"
+    bundle = str(record.get("adjustmentEditorBundleID") or "")
+    by = {"com.apple.camera": "camera", "com.apple.mobileslideshow": "photos", "com.apple.Photos": "photos"}.get(bundle, bundle or "?")
+    try:
+        steps = json.loads(zlib.decompress(record["adjustmentData"], -15)).get("adjustments", [])
+        ops = "+".join(str(s.get("identifier") or "?") for s in steps if s.get("enabled", True))
+    except Exception:
+        ops = "?"   # slow motion and Cinematic keep theirs in another form
+    return by, ops
+
+
+def frame_count(path: Path) -> int:
+    """How many pictures the first video track holds, counted rather than read from the header."""
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-count_packets", "-show_entries", "stream=nb_read_packets",
+         "-of", "csv=p=0", str(path)], capture_output=True, text=True, timeout=600)
+    digits = out.stdout.strip().strip(",")
+    return int(digits) if digits.isdigit() else 0
+
+
 def _rate(text: str | None) -> float | None:
     if not text or text in ("0/0", "N/A"):
         return None

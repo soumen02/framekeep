@@ -1,9 +1,11 @@
 import CoreImage.CIFilterBuiltins
 import SwiftUI
+import UserNotifications
 
 @main
 struct PhotoCleanerApp: App {
     @NSApplicationDelegateAdaptor(Quitter.self) var quitter
+    @Environment(\.openWindow) private var openWindow
     @StateObject private var store = Store()
 
     var body: some Scene {
@@ -13,6 +15,7 @@ struct PhotoCleanerApp: App {
                 .frame(minWidth: 1100, minHeight: 700)
                 .onAppear {
                     quitter.store = store
+                    quitter.openMainWindow = { openWindow(id: "main") }
                     store.start()
                 }
         }
@@ -31,12 +34,39 @@ struct PhotoCleanerApp: App {
                 Button("Refresh") { Task { await store.load() } }.keyboardShortcut("r")
             }
         }
+        Window("Cleanup progress", id: "apply-progress") {
+            if store.applyStatus != nil {
+                ApplySheet().environmentObject(store)
+            } else {
+                Text("No cleanup is in progress.").padding()
+            }
+        }
+        .defaultSize(width: 640, height: 500)
     }
 }
 
-final class Quitter: NSObject, NSApplicationDelegate {
+final class Quitter: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        UNUserNotificationCenter.current().delegate = self
+    }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                            withCompletionHandler completion: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completion([.banner, .list, .sound])
+    }
+
     var store: Store?
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    var openMainWindow: (() -> Void)?
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        store?.applyStatus?.terminal != false
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows visible: Bool) -> Bool {
+        guard !visible, let openMainWindow else { return true }
+        openMainWindow()
+        return false
+    }
     func applicationWillTerminate(_ notification: Notification) {
         MainActor.assumeIsolated { store?.stop() }
     }
@@ -44,6 +74,7 @@ final class Quitter: NSObject, NSApplicationDelegate {
 
 struct RootView: View {
     @EnvironmentObject var store: Store
+    @Environment(\.openWindow) private var openWindow
     @State private var albumName = ""
 
     var body: some View {
@@ -61,27 +92,10 @@ struct RootView: View {
             .navigationSplitViewColumnWidth(min: 190, ideal: 210)
             .safeAreaInset(edge: .bottom) { staged }
         } detail: {
-            VStack(spacing: 0) {
-                if let s = store.sitting, !store.starting, store.review == nil, store.screen != .overview { SittingBar(sitting: s) }
-                if store.starting {
-                    VStack(spacing: 14) {
-                        ProgressView("Starting…")
-                        if let h = store.startHint { Text(h).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 420) }
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if let r = store.review {
-                    ReviewView(session: r)
-                } else {
-                    switch store.screen {
-                    case .overview: OverviewView()
-                    case .exact, .similar: GroupsView()
-                    case .videos, .shots, .all: ItemsView()
-                    case .tray: TrayView()
-                    case .phone: PhoneView()
-                    }
-                }
+            GeometryReader { viewport in
+                libraryContent
+                    .frame(width: viewport.size.width, height: viewport.size.height, alignment: .topLeading)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .navigationTitle(store.review?.title ?? store.screen.title)
             .toolbar {
                 ToolbarItemGroup {
@@ -107,13 +121,15 @@ struct RootView: View {
         .animation(.easeOut(duration: 0.15), value: store.flash)
         .sheet(item: $store.videoCompare) { VideoCompareView(pair: $0).environmentObject(store) }
         .sheet(isPresented: $store.applying) { ApplySheet().environmentObject(store) }
+        .sheet(item: $store.bulkAsk) { BulkSheet(bulk: $0).environmentObject(store) }
+        .sheet(item: $store.detailsFor) { DetailsSheet(asset: $0).environmentObject(store) }
         .alert("Photo Cleaner", isPresented: Binding(get: { store.problem != nil }, set: { if !$0 { store.problem = nil } })) {
             Button("OK") { store.problem = nil }
         } message: { Text(store.problem ?? "") }
         .alert(overrideTitle, isPresented: Binding(get: { store.overrideAsk != nil }, set: { if !$0 { store.overrideAsk = nil } })) {
-            Button((store.overrideAsk?.edited.count ?? 0) == 1 ? "Keep only the edited version" : "Keep only the edited versions") { store.answerOverride(include: true) }
+            Button(overrideYes) { store.answerOverride(include: true) }
             if !(store.overrideAsk?.others.isEmpty ?? true) {
-                Button("Leave the edited ones out") { store.answerOverride(include: false) }
+                Button("Leave these out, compress the rest") { store.answerOverride(include: false) }
             }
             Button("Cancel", role: .cancel) { store.overrideAsk = nil }
         } message: { Text(overrideText) }
@@ -138,6 +154,46 @@ struct RootView: View {
             Button("Cancel", role: .cancel) { store.albumFor = nil }
         } message: {
             Text("\(store.albumFor?.count ?? 0) items. Albums run across the whole library: add to one from any screen, any year. What you file is kept. The album is a draft on this Mac until you apply it.")
+        }
+    }
+
+    private var libraryContent: some View {
+        VStack(spacing: 0) {
+            if let status = store.applyStatus {
+                HStack {
+                    Image(systemName: status.state == "waiting_storage" ? "externaldrive.badge.exclamationmark" : "iphone")
+                    VStack(alignment: .leading) {
+                        Text(status.title).font(.headline)
+                        if !status.detail.isEmpty {
+                            Text(status.detail).font(.callout).lineLimit(3).help(status.detail)
+                        }
+                        if store.applyStatusUnavailable { Text("Reconnecting to the engine…").font(.caption) }
+                    }
+                    Spacer()
+                    Button(status.terminal ? "View result" : "View progress") { openWindow(id: "apply-progress") }
+                    if status.terminal { Button("Dismiss") { store.dismissApplyReceipt() } }
+                }
+                .padding(12)
+                Divider()
+            }
+            if let s = store.sitting, !store.starting, store.review == nil, store.screen != .overview { SittingBar(sitting: s) }
+            if store.starting {
+                VStack(spacing: 14) {
+                    ProgressView("Starting…")
+                    if let h = store.startHint { Text(h).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 420) }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let r = store.review {
+                ReviewView(session: r)
+            } else {
+                switch store.screen {
+                case .overview: OverviewView()
+                case .exact, .similar: GroupsView()
+                case .videos, .shots, .all: ItemsView()
+                case .tray: TrayView()
+                case .phone: PhoneView()
+                }
+            }
         }
     }
 
@@ -203,20 +259,63 @@ struct Card<Content: View>: View {
 
 extension RootView {
     var overrideTitle: String {
-        let n = store.overrideAsk?.edited.count ?? 0
-        return n == 1 ? "This clip was edited in Photos" : "\(n) of these were edited in Photos"
+        let list = store.overrideAsk?.edited ?? []
+        guard list.count == 1, let a = list.first else {
+            return list.allSatisfy { $0.flag == "cropped" } ? "\(list.count) quick videos, each held twice" : "\(list.count) of these are left alone unless you say so"
+        }
+        switch a.flag {
+        case "cropped": return "The camera cropped this clip"
+        case "cinematic": return "This is a Cinematic clip"
+        case "slomo": return "This is a slow-motion clip"
+        case "prores": return "This is a ProRes clip"
+        default: return "This clip was edited in Photos"
+        }
     }
 
-    /// What is given up, said before it is staged.
+    var overrideYes: String {
+        let list = store.overrideAsk?.edited ?? []
+        let one = list.count == 1
+        if list.allSatisfy(\.twoFiles) { return one ? "Keep only the version I see" : "Keep only the versions I see" }
+        return one ? "Compress it" : "Compress them"
+    }
+
+    /// What is given up, said before it is staged. One paragraph for each kind in the selection.
     var overrideText: String {
         let list = store.overrideAsk?.edited ?? []
-        let whole = list.reduce(Int64(0)) { $0 + $1.bytes }
-        let shown = list.reduce(Int64(0)) { $0 + ($1.rendered_bytes ?? $1.bytes) }
-        let one = list.count == 1
-        return "The phone keeps two files for \(one ? "it" : "each"): the unedited original and the edited version you see. Together \(one ? "they" : "these clips") take \(sizeText(whole)).\n\n"
-            + "Saying yes keeps only the edited \(one ? "version" : "versions"), exactly as \(one ? "it looks" : "they look") now, with nothing re-encoded. About \(sizeText(whole - shown)) comes back. "
-            + "What you give up: the edit can no longer be undone in Photos, because the unedited original goes.\n\n"
-            + "Nothing changes on the phone until you apply. You can still pick a smaller size for any of them afterwards."
+        var parts: [String] = []
+        func total(_ g: [Asset]) -> Int64 { g.reduce(Int64(0)) { $0 + $1.bytes } }
+        func after(_ g: [Asset]) -> Int64 { g.reduce(Int64(0)) { $0 + Int64($1.gentle?.est_bytes ?? $1.bytes) } }
+        func count(_ g: [Asset], _ what: String) -> String {
+            g.count == 1 ? "One \(what)" : "\(g.count) " + (what.hasPrefix("quick video") ? "quick videos" + what.dropFirst(11) : what + "s")
+        }
+        let pairs: [(String, String, String, String)] = [
+            ("cropped", "quick video the camera cropped", "the full 4:3 frame the camera recorded", "the strips outside the 16:9 crop, and un-cropping in Photos"),
+            ("edited", "clip edited in Photos", "the unedited original", "the edit can no longer be undone in Photos"),
+            ("cinematic", "Cinematic clip", "the original with its depth data", "the focus and blur can no longer be changed in Photos"),
+            ("slomo", "slow-motion clip", "the full-speed original", "the slow part can no longer be moved or removed in Photos"),
+        ]
+        for (flag, what, original, gone) in pairs {
+            let g = list.filter { ($0.flag ?? "edited") == flag && $0.twoFiles }
+            guard !g.isEmpty else { continue }
+            let one = g.count == 1
+            parts.append("\(count(g, what)), \(sizeText(total(g))). The phone keeps two files for \(one ? "it" : "each"): \(original) and the version you see. "
+                + "Yes keeps only the version you see, exactly as it is now, with nothing re-encoded. About \(sizeText(total(g) - after(g))) comes back. "
+                + "What you give up: \(gone).")
+        }
+        let slow = list.filter { $0.flag == "slomo" && !$0.twoFiles }
+        if !slow.isEmpty {
+            parts.append("\(count(slow, "slow-motion clip")), \(sizeText(total(slow))). Yes encodes \(slow.count == 1 ? "it" : "each") again at a lower rate with every frame kept, "
+                + "so it can still be slowed down. About \(sizeText(total(slow) - after(slow))) comes back. "
+                + "What you give up: a little fine detail, and the slow part as you set it in Photos. Whether Photos lists the new copy under Slo-mo has not been tried on your phone yet.")
+        }
+        let pro = list.filter { $0.flag == "prores" }
+        if !pro.isEmpty {
+            parts.append("\(count(pro, "ProRes clip")), \(sizeText(total(pro))). Yes turns \(pro.count == 1 ? "it" : "each") into HEVC, the format the phone normally records in, "
+                + "at the same size and frame rate. About \(sizeText(total(pro) - after(pro))) comes back. "
+                + "What you give up: the extra room ProRes leaves for heavy colour work in an editor. Played back it should look the same.")
+        }
+        return parts.joined(separator: "\n\n")
+            + "\n\nNothing changes on the phone until you apply. You can still pick a different option for any of them afterwards."
     }
 }
 

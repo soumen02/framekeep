@@ -67,6 +67,7 @@ struct MediaTile: View {
     var cursor = false
     var star = false
     var going = false       // in a group where something is starred, and this one is not
+    var small = false       // a filmstrip tile: room for the size and little else
     @State private var frame: Int?
     @State private var strip: CGImage?
 
@@ -93,10 +94,10 @@ struct MediaTile: View {
             .overlay(alignment: .topTrailing) { if going, d == nil { mark("trash", Color.red.opacity(0.55), nil) } else { state(d) } }
             .overlay(alignment: .bottomLeading) { label(sizeText(asset.bytes)) }
             .overlay(alignment: .bottomTrailing) {
-                if asset.isVideo, d == nil, asset.potentialSaving > 0, let o = asset.option(asset.suggested) {
+                if asset.isVideo, d == nil, !small, asset.potentialSaving > 0, let o = asset.option(asset.suggested) {
                     label("−\(Int((o.saving * 100).rounded()))%").help("About this much smaller if compressed (\(o.label)). An estimate.")
-                } else if asset.flag != nil, d == nil {
-                    label("edited · 2 files").help("Edited in Photos. The phone keeps the unedited original beside the edited version. Left alone unless you choose to compress it (C).")
+                } else if asset.flag != nil, d == nil, !small {
+                    label(asset.flagLabel).help("Left alone unless you choose to compress it (C). " + (asset.flagText ?? ""))
                 }
             }
             .overlay { if asset.isVideo, asset.strip == true { scrub } }
@@ -138,7 +139,10 @@ struct MediaTile: View {
     @ViewBuilder private var kind: some View {
         HStack(spacing: 3) {
             if star { Image(systemName: "star.fill").foregroundStyle(.yellow) }
-            if asset.isVideo { Image(systemName: "video.fill"); Text(durationText(asset.duration)) }
+            if asset.isVideo {
+                Image(systemName: "video.fill")
+                Text(durationText(asset.duration) + ((asset.taken_at ?? 0) > 0 && !small ? " · " + tileMonth.string(from: Date(timeIntervalSince1970: asset.taken_at ?? 0)) : ""))
+            }
             if asset.kind == "live" { Image(systemName: "livephoto") }
             if asset.favorite == 1 { Image(systemName: "heart.fill") }
         }
@@ -274,12 +278,18 @@ final class BrowserModel: ObservableObject {
     func compress() {
         guard let store else { return }
         // In a bulk selection, clips with little to gain are left out. One clip on its own is your call.
-        // Clips edited in Photos are always asked about first: compressing one gives up its unedited original.
-        let able = targets.filter { $0.isVideo && !($0.options ?? []).isEmpty && (targets.count == 1 || $0.suggested != nil || $0.flag != nil) }
+        // Flagged clips (edited, Cinematic, slow motion, ProRes) are always asked about first: each gives something up.
+        let many = targets.count > 1
+        let able = targets.filter { $0.isVideo && !($0.options ?? []).isEmpty && (many || $0.suggested != nil || $0.flag != nil || targets.count == 1) }
         let skipped = targets.count - able.count
         guard !able.isEmpty else { return store.say(targets.first?.why_not ?? "Only videos can be compressed.") }
         let ids = able.map(\.id)
         if ids.allSatisfy({ store.action($0) == "shrink" }) { return store.decide(ids, nil) }
+        // Several at once: you choose one way of compressing for all of them first.
+        if many, able.contains(where: { $0.flag == nil }) {
+            store.bulkAsk = Store.Bulk(clips: able, what: "your selection", askFlagged: true)
+            return
+        }
         let fresh = able.filter { store.action($0.id) != "shrink" }
         let edited = fresh.filter { $0.flag != nil }
         if !edited.isEmpty {
@@ -321,6 +331,7 @@ final class BrowserModel: ObservableObject {
         case "r": read()
         case "c": compress()
         case "b": store.albumFor = targets.map(\.id)
+        case "i": store.copyID(targets)
         case "z": store.undo()
         default: return false
         }
@@ -388,6 +399,13 @@ struct BrowserView: View {
         Divider()
         if a.pending { Button("Read\(many) from the phone") { model.aim(i); model.read() } }
         Button("Add\(many) to a draft album…") { model.aim(i); store.albumFor = model.targets.map(\.id) }
+        Button(n > 1 ? "Copy \(n) pictures" : a.isVideo ? "Copy a still of it" : "Copy picture") { model.aim(i); store.copyPictures(model.targets) }
+        Button(n > 1 ? "Copy \(n) IDs" : "Copy ID  #\(a.id)") { model.aim(i); store.copyID(model.targets) }
+        if n == 1 {
+            Button("Copy details") { store.copyDetails(a) }
+            Button("Show details…") { store.detailsFor = a }
+        }
+        Divider()
         Button(n > 1 ? "Review these \(n)" : "Open in review") {
             model.aim(i)
             model.cursor = i
@@ -475,7 +493,14 @@ struct KeyLegend: View {
     }
 }
 
+/// The year on a video tile: old and large can then be told apart at a glance.
+let tileMonth: DateFormatter = {
+    let f = DateFormatter()
+    f.dateFormat = "yyyy"
+    return f
+}()
+
 let browserKeys: [(String, String)] = [
     ("← ↑ ↓ →", "move"), ("⇧ arrows", "select"), ("⌘A", "all"), ("S", "keep"), ("D", "delete"), ("L", "lock"),
-    ("B", "album"), ("Return", "review"), ("H", "hide reviewed"), ("Z", "undo"),
+    ("B", "album"), ("Return", "review"), ("H", "hide reviewed"), ("I", "copy ID"), ("Z", "undo"),
 ]

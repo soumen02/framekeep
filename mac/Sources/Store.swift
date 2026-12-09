@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import Foundation
+import UserNotifications
 
 /// Starts the engine if it is not already running, and holds everything the windows show.
 @MainActor
@@ -17,6 +18,9 @@ final class Store: ObservableObject {
     @Published var decisions: [Int: Decision] = [:]
     @Published var groups: [String: [MediaGroup]] = [:]
     @Published var items: [Asset] = []
+    @Published var videoPool: [Asset] = []    // every video on the Videos screen, whatever stretch is picked: its timeline is drawn from these
+    @Published var bulkAsk: Bulk?             // many clips waiting for one choice of how to compress them
+    private var monthCache: [Int: String] = [:]
     @Published var months: [MonthRow] = []
     @Published var weeks: [MonthRow] = []     // the zoomed-in stretch of the timeline, week by week
     @Published var zoomFrom: String?
@@ -27,6 +31,11 @@ final class Store: ObservableObject {
     @Published var review: ReviewSession?
     @Published var videoCompare: VideoPair?
     @Published var applying = false
+    @Published private(set) var applyStatus: ApplyStatus?
+    @Published private(set) var applyStatusUnavailable = false
+    private var applyMonitor: Task<Void, Never>?
+    private var applyGeneration = 0
+    private var notificationPermission: Task<Bool, Never>?
     @Published var problem: String? { didSet { if let problem { Log.problem("alert", problem) } } }
     @Published var starting = true
     @Published var startHint: String?
@@ -49,10 +58,12 @@ final class Store: ObservableObject {
     }
     @Published var listTotal = 0   // how many the grid would hold with nothing hidden
     @Published var albumFor: [Int]?
-    @Published var onlyEdited = false       // the Videos screen is showing just the clips edited in Photos
-    @Published var overrideAsk: Override?   // a choice to compress edited clips, waiting for a yes
+    @Published var detailsFor: Asset?         // the item whose details are being shown
+    @Published var onlyEdited = false       // the Videos screen is showing just the flagged clips
+    var flagKind = "edited"                 // which of them: every flagged kind, or "cropped" for the Camera's own crops
+    @Published var overrideAsk: Override?   // a choice to compress flagged clips, waiting for a yes
 
-    /// Clips edited in Photos are never compressed without being asked about.
+    /// Flagged clips (edited in Photos, Cinematic, slow motion, ProRes) are never compressed without being asked about.
     struct Override {
         var edited: [Asset]     // the flagged clips in what was selected
         var others: [Int]       // the rest of the selection, which needs no question
@@ -67,6 +78,7 @@ final class Store: ObservableObject {
     private var lastFill = Date.distantPast
     private var brain: Process?
     private var timer: Timer?
+    private var polling = false
     private var chain: Task<Void, Never>?
     private var flipTask: Task<Void, Never>?
     private var monitor: Any?
@@ -74,12 +86,14 @@ final class Store: ObservableObject {
     // MARK: starting up
 
     func start() {
+        guard monitor == nil else { return }
         browser.store = self
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
-            guard let self, let window = NSApp.keyWindow, window.sheetParent == nil, window.attachedSheet == nil,
+            guard let self, let window = NSApp.keyWindow, window.identifier?.rawValue == "main",
+                  window.sheetParent == nil, window.attachedSheet == nil,
                   !(window.firstResponder is NSTextView) else { return e }
             let mods = e.modifierFlags.intersection([.command, .control, .option])
-            if !mods.isEmpty, !(mods == .command && e.charactersIgnoringModifiers == "a") { return e }
+            if !mods.isEmpty, !(mods == .command && ["a", "c"].contains(e.charactersIgnoringModifiers ?? "")) { return e }
             return self.handleKey(e) ? nil : e
         }
         Log.write("app", "started, version \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") ?? "?"), engine at \(Store.base)")
@@ -104,6 +118,14 @@ final class Store: ObservableObject {
             }
             link = try? await get("api/link", LinkStatus.self)
             if summary?.total_items == 0, link?.enabled == true { screen = .phone }
+            if summary?.phone == true {
+                applyMonitor = Task {
+                    while !Task.isCancelled {
+                        await refreshApplyStatus()
+                        try? await Task.sleep(for: .seconds(applyStatus?.terminal == false ? 1 : 2))
+                    }
+                }
+            }
             await load()
             playTestKeys()
             timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
@@ -135,7 +157,94 @@ final class Store: ObservableObject {
         brain = p
     }
 
-    func stop() { brain?.terminate() }
+    func stop() {
+        applyMonitor?.cancel()
+        brain?.terminate()
+    }
+
+    func applyStarted(_ reply: ApplyStatus.Started, automaticBatches: Bool) {
+        applyGeneration += 1
+        applyStatusUnavailable = false
+        applyStatus = ApplyStatus(batch: reply.batch, run_id: reply.run_id, state: "starting",
+                                  message: "Starting the approved work…")
+        if automaticBatches { Task { _ = await storageNotificationsAllowed() } }
+    }
+
+    func dismissApplyReceipt() {
+        if applyStatus?.terminal == true {
+            applyGeneration += 1
+            applyStatus = nil
+        }
+    }
+
+    private func refreshApplyStatus() async {
+        let generation = applyGeneration
+        let next = try? await get("api/apply/status", ApplyStatus.self)
+        guard generation == applyGeneration, !Task.isCancelled else { return }
+        guard let next else {
+            if applyStatus != nil, !applyStatusUnavailable { applyStatusUnavailable = true }
+            return
+        }
+        if applyStatusUnavailable { applyStatusUnavailable = false }
+        let wasRunning = applyStatus?.terminal == false
+        if next.state == "idle" {
+            if wasRunning {
+                applyStatus = ApplyStatus(state: "failed", message: "The engine no longer reports an active run. Review the Tray before trying again.")
+                await load()
+            }
+            return
+        }
+        // A status read at launch can be an old receipt. Show receipts for work observed here.
+        if next.terminal && !wasRunning { return }
+        if applyStatus != next { applyStatus = next }
+        if let alert = next.storage_alert, !next.terminal {
+            notifyAboutStorage(alert, runID: next.run_id)
+        }
+        if next.terminal { await load() }
+    }
+
+    private func storageNotificationsAllowed() async -> Bool {
+        if let notificationPermission { return await notificationPermission.value }
+        let request = Task {
+            let center = UNUserNotificationCenter.current()
+            let settings = await center.notificationSettings()
+            switch settings.authorizationStatus {
+            case .authorized, .provisional:
+                return true
+            case .notDetermined:
+                return (try? await center.requestAuthorization(options: [.alert, .sound])) == true
+            default:
+                return false
+            }
+        }
+        notificationPermission = request
+        let allowed = await request.value
+        notificationPermission = nil
+        return allowed
+    }
+
+    private func notifyAboutStorage(_ alert: ApplyStatus.StorageAlert, runID: Int?) {
+        let key = "applyStorageAlerts." + Store.base.absoluteString
+        let run = runID.map(String.init) ?? "legacy"
+        let recorded = UserDefaults.standard.dictionary(forKey: key) as? [String: [String]]
+        let episodes = recorded?[run] ?? []
+        guard !episodes.contains(alert.id) else { return }
+        UserDefaults.standard.set([run: episodes + [alert.id]], forKey: key)
+        Task {
+            guard await storageNotificationsAllowed(), let status = applyStatus,
+                  status.storage_alert?.id == alert.id else { return }
+            do {
+                let content = UNMutableNotificationContent()
+                content.title = status.state == "waiting_storage"
+                    ? "Apply paused for low storage on the \(alert.device)"
+                    : "Storage is running low on the \(alert.device)"
+                content.body = alert.message
+                content.sound = .default
+                let request = UNNotificationRequest(identifier: "apply-storage-" + alert.id, content: content, trigger: nil)
+                try await UNUserNotificationCenter.current().add(request)
+            } catch { Log.problem("apply", "Could not deliver the storage notification: \(error)") }
+        }
+    }
 
     // MARK: talking to the engine
 
@@ -241,6 +350,9 @@ final class Store: ObservableObject {
     }
 
     private func tick() async {
+        guard !polling else { return }
+        polling = true
+        defer { polling = false }
         link = try? await get("api/link", LinkStatus.self)
         let before = (summary?.total_items, summary?.processed)
         if let s = try? await get("api/summary", Summary.self) { summary = s }
@@ -276,8 +388,9 @@ final class Store: ObservableObject {
             case .exact, .similar:
                 groups[screen.rawValue] = try await get("api/groups?lens=\(screen.rawValue)", [MediaGroup].self)
             case .videos:
-                let list = try await get("api/items?kind=video&limit=9000&sort=\(sort == "save" ? "bytes" : sort)\(range)\(scope)\(onlyEdited ? "&flag=edited" : "")", [Asset].self)
-                items = unreviewed(sort == "save" ? list.sorted { $0.potentialSaving > $1.potentialSaving } : list)
+                // All of them, so the timeline above the grid can show every month; the grid takes the picked stretch.
+                videoPool = try await get("api/items?kind=video&limit=9000&sort=\(sort == "save" ? "bytes" : sort)\(scope)\(onlyEdited ? "&flag=\(flagKind)" : "")", [Asset].self)
+                fillVideos()
             case .shots:
                 items = unreviewed(try await get("api/items?source=screens&sort=\(sort == "save" ? "bytes" : sort)\(range)\(scope)", [Asset].self))
             case .all:
@@ -301,6 +414,7 @@ final class Store: ObservableObject {
     func reloadAsset(_ id: Int) async {
         guard let fresh = try? await get("api/items?ids=\(id)", [Asset].self).first else { return }
         if let i = items.firstIndex(where: { $0.id == id }) { items[i] = fresh }
+        if let i = videoPool.firstIndex(where: { $0.id == id }) { videoPool[i] = fresh }
         if var r = review {
             for u in r.units.indices {
                 if let m = r.units[u].members.firstIndex(where: { $0.id == id }) { r.units[u].members[m] = fresh }
@@ -340,6 +454,28 @@ final class Store: ObservableObject {
         Task { await load() }
     }
 
+    /// The month an item was taken in, as the timeline names it.
+    func month(_ a: Asset) -> String {
+        if let m = monthCache[a.id] { return m }
+        let m = monthFormat.string(from: Date(timeIntervalSince1970: a.taken_at ?? 0))
+        monthCache[a.id] = m
+        return m
+    }
+
+    /// The Videos grid: the videos of the picked stretch, in the chosen order.
+    private func fillVideos() {
+        let list = videoPool.filter(inPeriod)
+        items = unreviewed(sort == "save" ? list.sorted { $0.potentialSaving > $1.potentialSaving } : list)
+    }
+
+    /// A stretch picked on the Videos timeline. Nothing is fetched: the grid is cut from what is already here.
+    func pickVideos(from f: String?, to t: String?) {
+        guard f != from || t != to else { return }
+        from = f
+        to = t
+        fillVideos()
+    }
+
     func clearPeriod() {
         from = nil
         to = nil
@@ -353,7 +489,7 @@ final class Store: ObservableObject {
 
     func inPeriod(_ a: Asset) -> Bool {
         guard let f = from, let t = to else { return true }
-        let m = monthFormat.string(from: Date(timeIntervalSince1970: a.taken_at ?? 0))
+        let m = month(a)
         return m >= f && m <= t
     }
 
@@ -434,27 +570,90 @@ final class Store: ObservableObject {
         Task { await load() }
     }
 
-    /// The Videos screen, showing only the clips edited in Photos.
-    func showEdited(_ on: Bool = true) {
+    /// An item's ID on the clipboard, with its name: something to paste when pointing at one item.
+    func copyID(_ list: [Asset]) {
+        guard !list.isEmpty else { return }
+        let text = list.prefix(50).map { "#\($0.id) (\($0.key))" }.joined(separator: ", ")
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        say(list.count == 1 ? "Copied \(text). Paste it wherever you want to point at this one." : "Copied \(min(list.count, 50)) IDs.")
+    }
+
+    /// The pictures themselves on the clipboard, to paste into a chat or a document. The full picture when its
+    /// original is on this Mac, otherwise the smaller copy kept here. A video gives its still. Nothing is changed.
+    func copyPictures(_ list: [Asset]) {
+        let picks = Array(list.prefix(30))
+        guard !picks.isEmpty else { return }
+        Task {
+            var images: [NSImage] = [], small = 0
+            for a in picks {
+                if !a.isVideo, picks.count <= 5,
+                   let r = try? await post("api/original", ["asset_id": a.id], OriginalState.self), r.state == "ready",
+                   let p = r.files?["photo"], let big = Store.upright(p) {
+                    images.append(big)
+                } else if let v = await ImageCache.shared.load(a.view) {
+                    images.append(v)
+                    small += 1
+                }
+            }
+            guard !images.isEmpty else { say("Nothing copied: no picture of it is on this Mac yet."); return }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.writeObjects(images)
+            let what = images.count == 1 ? (picks[0].isVideo ? "a still of the video" : "the picture") : "\(images.count) pictures"
+            let left = list.count > picks.count ? " Only the first \(picks.count) of \(list.count)." : ""
+            let none = picks.count - images.count
+            say("Copied \(what)" + (small > 0 ? ", at the size kept on this Mac." : ", full size.") + left
+                + (none > 0 ? " \(none) had no picture on this Mac." : ""))
+            Log.write("ui", "copied \(images.count) picture(s), \(small) at preview size")
+        }
+    }
+
+    /// A photo file as a picture the right way up, whatever way the camera was held.
+    static func upright(_ path: String) -> NSImage? {
+        guard let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil) else { return nil }
+        let o: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+                                  kCGImageSourceThumbnailMaxPixelSize: 12000]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, o as CFDictionary) else { return nil }
+        return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+    }
+
+    /// The Videos screen, showing only the clips that are left alone unless you say so.
+    func showEdited(_ on: Bool = true, kind: String = "edited") {
         if screen != .videos { go(.videos) }
+        flagKind = kind
         onlyEdited = on
         browser.reset()
         Task { await load() }
     }
 
-    /// The answer to the question about edited clips. Keeping the edited version as it is is the
-    /// gentlest thing that can be done to one, so that is what a yes means until you choose otherwise.
+    /// One answer for every quick video the Camera cropped: you are told what it means, then asked.
+    func keepOneCopy() {
+        Task {
+            guard let list = try? await get("api/items?kind=video&flag=cropped&limit=9000", [Asset].self) else { return }
+            let open = list.filter { action($0.id) == nil }
+            guard !open.isEmpty else { return say("Every one of them already has a choice.") }
+            overrideAsk = Override(edited: open, others: [])
+        }
+    }
+
+    /// The answer to the question about flagged clips. A yes means the gentlest thing that can be done
+    /// to each (its first option: the version you see kept as it is, or a re-encode with nothing dropped)
+    /// until you choose otherwise.
     func answerOverride(include: Bool) {
         guard let ask = overrideAsk else { return }
         overrideAsk = nil
         var changes: [Change] = []
         if !ask.others.isEmpty { changes.append(Change(ids: ask.others, action: "shrink")) }
-        if include { changes.append(Change(ids: ask.edited.map(\.id), action: "shrink", preset: "asis")) }
+        if include {
+            for (key, clips) in Dictionary(grouping: ask.edited, by: { $0.gentle?.key ?? "source" }).sorted(by: { $0.key < $1.key }) {
+                changes.append(Change(ids: clips.map(\.id), action: "shrink", preset: key))
+            }
+        }
         guard !changes.isEmpty else { return }
         change(changes)
         if include {
-            let back = ask.edited.reduce(Int64(0)) { $0 + $1.bytes - ($1.rendered_bytes ?? $1.bytes) }
-            say("\(ask.edited.count) edited clip\(ask.edited.count == 1 ? "" : "s") staged: the edited version is kept as it is, about \(sizeText(back)) comes back. Z undoes.")
+            let back = ask.edited.reduce(Int64(0)) { $0 + max(0, $1.bytes - Int64($1.gentle?.est_bytes ?? $1.bytes)) }
+            say("\(ask.edited.count) clip\(ask.edited.count == 1 ? "" : "s") staged, about \(sizeText(back)) comes back. Z undoes.")
         }
     }
 

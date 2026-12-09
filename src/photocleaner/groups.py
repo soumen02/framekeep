@@ -55,7 +55,8 @@ def _exact(conn, assets) -> set[int]:
 
 
 def _similar(conn, assets) -> None:
-    """Same picture, or same moment. Every pair in a group must pass, so chains cannot drift."""
+    """Same picture, or same moment. Pieces are built strictly (every pair must pass, so chains cannot
+    drift across time), then pieces of one moment are joined so that each moment is shown once."""
     items = [a for a in assets if a["kind"] != "video" and (a["phash"] or a["feature_print"])]
     if len(items) < 2:
         return
@@ -99,13 +100,37 @@ def _similar(conn, assets) -> None:
         for x in cluster[a]:
             owner[x] = a
 
-    for idx in cluster.values():
+    # One moment, one group. The strict pieces above are joined wherever a photo in one and a photo in
+    # another were taken close together and look alike, so a long run of shots is gone through once
+    # instead of piece by piece. No piece is ever broken up, and pairs that only match across time
+    # (a re-saved copy, a look-alike from another day) still need every pair to pass.
+    top = {a: a for a in cluster}
+
+    def root(a):
+        while top[a] != a:
+            top[a] = top[top[a]]
+            a = top[a]
+        return a
+
+    for _, i, j in edges:
+        # A photo with no known time is not "close in time" to anything.
+        if t[i] > 0 and t[j] > 0 and abs(t[i] - t[j]) <= SAME_MOMENT_SECONDS:
+            a, b = sorted((root(owner[i]), root(owner[j])))
+            if a != b:
+                top[b] = a
+    moments = defaultdict(list)
+    for a in sorted(cluster):
+        moments[root(a)] += cluster[a]
+
+    for idx in moments.values():
         if len(idx) < 2:
             continue
+        idx.sort()
         members = [items[i] for i in idx]
         widest = max(int(np.bitwise_count(h[i] ^ h[j]).sum()) for i in idx for j in idx)
         span = max(t[idx]) - min(t[idx])
         same_picture = widest <= SAME_PICTURE_BITS
+        tight = all(linked(i, j) for n, i in enumerate(idx) for j in idx[n + 1:])
         # Suggested keeper: most pixels, then sharpest. Shown with its reason; never ticks anything.
         best = max(members, key=lambda a: (a["favorite"], (a["width"] or 0) * (a["height"] or 0), a["sharp"] or 0))
         top_px = (best["width"] or 0) * (best["height"] or 0)
@@ -120,6 +145,16 @@ def _similar(conn, assets) -> None:
         if matched:
             title = f"{len(members)} look-alike photos"
             reason = f"Apple Vision feature prints matched (widest Vision-only distance {max(matched):.3f})."
+        if not tight:
+            # A joined run: neighbours pass, the ends need not. Said plainly, because "delete the rest"
+            # then reaches photos that may not look like the one kept.
+            if span <= 2 * SAME_MOMENT_SECONDS:
+                title = f"{len(members)} shots of one moment"
+                reason = f"A run of shots within {max(1, round(span))} s."
+            else:
+                title = f"{len(members)} look-alike photos"
+                reason = "Look-alike shots from more than one time."
+            reason += " The first and last may differ: look before deleting the rest."
         _add(conn, "similar", title, reason,
              [(a["id"], a is best, f"suggested: {why}" if a is best else None) for a in members])
 

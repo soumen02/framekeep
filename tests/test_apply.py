@@ -61,7 +61,7 @@ class LivePhone(FakePhone):
 
     def serve(self):
         self.call({"op": "hello", "name": "Test iPhone", "os": "27.2", "access": "full", "free": 5 << 30,
-                   "capacity": 9 << 30, "app": self.app})
+                   "capacity": 9 << 30, "app": self.app, "batch_protocol": 1})
         while not self.stop:
             if self.paused.is_set():
                 time.sleep(0.01)
@@ -556,3 +556,289 @@ def test_the_three_endpoints(tmp_path, clips):
     phone.thread.join(5)
     httpd.shutdown()
     conn.close()
+
+
+def test_small_batch_uses_only_reviewed_targets_and_no_archive(w, monkeypatch):
+    from photocleaner import batches
+    monkeypatch.setattr(batches, "ITEM_LIMIT", 1)
+    w.link.device["batch_room"] = 9 * batches.GB
+    w.tick("C", "D")
+    first = w.ap.review(w.conn)
+    assert len(first["removals"]) == 1 and first["remaining"]["removals"] == 2
+    target = first["removals"][0]["id"]
+    db.decide(w.conn, [target], "protect")
+    assert "error" in w.ap.start(["remove"], False, first["review_token"])
+    assert not w.sent("delete")
+    second = w.ap.review(w.conn)
+    assert "error" in w.ap.start(["remove"], True, second["review_token"])
+    key = w.conn.execute("SELECT key FROM asset WHERE id=?", (second["removals"][0]["id"],)).fetchone()[0]
+    assert "batch" in w.ap.start(["remove"], False, second["review_token"])
+    assert w.ap.wait(20)["results"]["removed"] == 1
+    assert w.sent("delete")[0]["ids"] == [key]
+    assert not w.sent("import_video") and not w.archive.exists()
+
+
+def test_small_batch_lost_import_resumes_with_one_copy_and_storage_guard(w):
+    from photocleaner import batches
+    w.ready_copy()
+    w.link.device["batch_room"] = 1
+    assert not w.ap.review(w.conn)["shrinks"]
+    w.link.device["batch_room"] = 9 * batches.GB
+    db.set_meta(w.conn, "apply.mode", "small_batches")
+    w.conn.commit()
+    assert "error" in w.ap.start(["shrink"], False)
+    w.phone.lose = {"import_video"}
+    w.ap.patience["import"] = 0.3
+    def run(kind):
+        review = w.ap.review(w.conn)
+        assert review["small_batches_only"]
+        assert "batch" in w.ap.start([kind], False, review["review_token"])
+        value = w.ap.wait(20)
+        w.settle()
+        return value
+    assert run("shrink")["results"]["imported"] == 0
+    assert run("shrink")["results"]["imported"] == 1
+    assert w.phone.imports == 1
+    assert run("replaced")["results"]["removed"] == 1
+    cmd = w.sent("delete")[-1]
+    assert cmd["survivors"] == {"V": "NEW-1"}
+    assert cmd["digests"]["V"] == hashlib.sha256(w.phone.library["NEW-1"]["files"][0]).hexdigest()
+    assert not w.archive.exists()
+
+
+def test_small_batch_waits_through_disconnect_before_send(w, monkeypatch):
+    from photocleaner import batches
+    w.link.device["batch_room"] = 9 * batches.GB
+    w.tick("C")
+    w.phone.paused.set()
+    time.sleep(0.12)
+    review = w.ap.review(w.conn)
+    assert "batch" in w.ap.start(["remove"], False, review["review_token"])
+    w.link.last_seen = 0
+    end = time.monotonic() + 3
+    while time.monotonic() < end and w.ap.now["state"] != "waiting_phone":
+        time.sleep(.02)
+    assert w.ap.now["state"] == "waiting_phone" and not w.sent("delete")
+    w.phone.paused.clear()
+    assert w.ap.wait(20)["results"]["removed"] == len(review["removals"])
+    assert len(w.sent("delete")) == 1
+
+
+def bounded(w, *kinds):
+    w.link.device["batch_room"] = 9_000_000_000
+    review = w.ap.review(w.conn)
+    assert "batch" in w.ap.start(list(kinds), False, review["review_token"])
+    done = w.ap.wait(20)
+    assert not w.ap.thread.is_alive(), done
+    return review, done
+
+
+def test_review_binds_survivor_and_checks_its_revision(w):
+    w.link.device["batch_room"] = 9_000_000_000
+    first = w.ap.review(w.conn)
+    w.conn.execute("UPDATE asset SET fingerprint='changed' WHERE key='B'")
+    w.conn.commit()
+    assert "error" in w.ap.start(["remove"], False, first["review_token"])
+    _, done = bounded(w, "remove")
+    assert done["results"]["removed"] == 0 and "A" in w.phone.library and not w.sent("delete")
+    assert done["progress"]["done"] == done["progress"]["total"]
+
+
+def test_reviewed_album_slice_rotates_failed_members_and_reuses_tag(w, monkeypatch):
+    from photocleaner import batches
+    monkeypatch.setattr(batches, "ITEM_LIMIT", 1)
+    album = w.conn.execute("INSERT INTO album(name) VALUES('Draft')").lastrowid
+    w.conn.executemany("INSERT INTO album_item VALUES(?,?)", [(album, w.id(k)) for k in ("C", "D")])
+    w.conn.commit()
+    w.link.device["batch_room"] = 9_000_000_000
+    first = w.ap.review(w.conn)
+    assert first["albums"][0]["count"] == 1 and first["remaining"]["albums"] == 1
+    w.phone.library["C"]["rec"]["modified"] += 1
+    _, failed = bounded(w, "album")
+    assert failed["results"]["albums"] == 0
+    _, succeeded = bounded(w, "album")
+    assert succeeded["results"]["albums"] == 1 and w.sent("album")[0]["ids"] == ["D"]
+    w.phone.library["C"]["rec"]["modified"] -= 1
+    _, last = bounded(w, "album")
+    assert last["results"]["albums"] == 1 and w.sent("album")[1]["ids"] == ["C"]
+    assert len({c["tag"] for c in w.sent("album")}) == 1 and not w.ap.review(w.conn)["albums"]
+
+
+def test_transfer_limit_distinguishes_unknown_size_oversize_and_ready_copy(w, monkeypatch):
+    from photocleaner import batches
+    w.tick("V", action="shrink", preset="720")
+    w.tick("C")
+    w.link.device["batch_room"] = 9 * batches.GB
+    w.conn.execute("UPDATE asset SET bytes=? WHERE key='C'", (4 * batches.GB,))
+    w.conn.execute("UPDATE resource SET bytes=0 WHERE asset_id=?", (w.id("V"),))
+    w.conn.commit()
+    review = w.ap.review(w.conn)
+    assert review["deferred_reasons"] == {"Unknown video size": 1}
+    assert [r["key"] for r in review["removals"]] == ["C.jpg"]
+    w.conn.execute("UPDATE resource SET bytes=? WHERE asset_id=?", (3 * batches.GB, w.id("V")))
+    w.conn.commit()
+    assert w.ap.review(w.conn)["deferred_reasons"] == {"Video exceeds 2 GB transfer limit": 1}
+    w.ready_copy()
+    monkeypatch.setattr(batches, "room", lambda *args: 0)
+    assert w.ap.review(w.conn)["shrinks"][0]["ready"]
+
+
+def test_cancel_partial_source_cleans_job_fetch_and_rejects_late_bytes(w, monkeypatch):
+    from photocleaner import video
+    w.tick("V", action="shrink", preset="source")
+    monkeypatch.setattr(video, "options", lambda a: [{"key": "source"}])
+    started = threading.Event()
+    data = w.phone.library["V"]["files"][0]
+    head = {"op": "chunk", "id": "V", "idx": 0, "offset": 0, "total": len(data), "last": False}
+    def partial(cmd):
+        assert not w.phone.call(head, data[:100]).get("error")
+        started.set()
+    monkeypatch.setattr(w.phone, "fetch", partial)
+    w.link.device["batch_room"] = 9_000_000_000
+    review = w.ap.review(w.conn)
+    assert "batch" in w.ap.start(["shrink"], False, review["review_token"])
+    assert started.wait(5)
+    assert w.ap.request_cancel()["running"]
+    done = w.ap.wait(5)
+    assert done["state"] == "cancelled" and not w.ap.thread.is_alive()
+    assert w.conn.execute("SELECT status FROM shrink_job").fetchone()[0] == "failed"
+    assert not list((w.ws / "scratch").rglob("*.part"))
+    assert not w.link.fetch_queue and w.id("V") not in w.link.fetches
+    assert w.phone.call(head, data[:100]).get("error") and not w.sent("import_video")
+
+
+def test_two_encodes_use_distinct_sources_and_report_progress(w, monkeypatch):
+    from photocleaner import video
+    w.phone.add_video("W", w.clips["big"], created=T0 + 500)
+    w.phone.commands.clear()
+    w.link.need_manifest = True
+    w.link.wake.set()
+    w.settle()
+    w.tick("V", "W", action="shrink", preset="source")
+    monkeypatch.setattr(video, "options", lambda a: [{"key": "source"}])
+    inside = threading.Barrier(2)
+    saved_first = threading.Event()
+    original_change = w.phone.change
+
+    def observe_save(cmd):
+        result = original_change(cmd)
+        if cmd["op"] == "import_video":
+            saved_first.set()
+        return result
+
+    monkeypatch.setattr(w.phone, "change", observe_save)
+    outputs = []
+    def simultaneous(src, out, a, preset):
+        outputs.append((src, out))
+        inside.wait(5)
+        if a["key"] == "V":
+            assert saved_first.wait(5), "W should reach the phone before V finishes preparing"
+        assert src.read_bytes() == w.clips["big"].read_bytes()
+        out.write_bytes(w.clips["small"].read_bytes())
+        return {"status": "ready", "out_bytes": out.stat().st_size}
+    monkeypatch.setattr(video, "shrink", simultaneous)
+    _, done = bounded(w, "shrink")
+    assert done["results"]["imported"] == 2, done
+    assert done["progress"] == {"done": 5, "total": 5}
+    assert len({src for src, _ in outputs}) == len({out for _, out in outputs}) == 2
+    assert not list((w.ws / "scratch").rglob("*.mov")) and not list((w.ws / "derived").rglob("*.mov"))
+
+
+def test_engine_restart_recovers_partial_jobs_preserving_pending_imports(w):
+    running = w.ready_copy()
+    w.conn.execute("UPDATE shrink_job SET status='running'")
+    scratch = w.ws / "scratch" / str(w.id("V")) / "0.mov.part"
+    scratch.parent.mkdir(parents=True, exist_ok=True)
+    scratch.write_bytes(b"partial")
+    w.conn.commit()
+    first = server.serve(w.ws, 0)
+    try:
+        assert not running.exists() and not scratch.exists()
+        assert w.conn.execute("SELECT status FROM shrink_job").fetchone()[0] == "failed"
+        running.write_bytes(b"working")
+        w.conn.execute("UPDATE shrink_job SET status='running'")
+        w.conn.commit()
+        with pytest.raises(RuntimeError, match="Another Photo Cleaner engine"):
+            server.serve(w.ws, 0)
+        assert running.exists() and w.conn.execute("SELECT status FROM shrink_job").fetchone()[0] == "running"
+    finally:
+        first.server_close()
+    w.conn.execute("INSERT INTO replacement(asset_key,tag,out_path,state,created_at) VALUES('V','pending',?,'ambiguous',?)",
+                   (str(running), time.time()))
+    w.conn.commit()
+    second = server.serve(w.ws, 0)
+    second.server_close()
+    assert running.read_bytes() == b"working"
+
+
+def test_reconnect_reissues_a_read_but_never_replays_a_delivered_deletion(w, monkeypatch):
+    w.tick("C")
+    w.link.device["batch_room"] = 9_000_000_000
+    w.phone.lose = {"check", "delete"}
+    real_change = w.phone.change
+    reconnected = set()
+    def reconnect_after(cmd):
+        answer = real_change(cmd)
+        if cmd["op"] in w.phone.lose:
+            reconnected.add(cmd["op"])
+            w.phone.call({"op": "hello", "app": "0.5", "batch_protocol": 1, "batch_room": 9_000_000_000})
+        return answer
+    monkeypatch.setattr(w.phone, "change", reconnect_after)
+    _, done = bounded(w, "remove")
+    assert reconnected == {"check", "delete"} and done["state"] == "failed"
+    assert len(w.sent("check")) == 3 and len(w.sent("delete")) == 1
+    assert w.conn.execute("SELECT COUNT(*) FROM ledger WHERE step='delete' AND event='ambiguous'").fetchone()[0] == 2
+
+
+def test_protect_before_delivery_withdraws_reviewed_deletion(w, monkeypatch):
+    w.tick("C")
+    real = w.link.send_apply
+    def protect(cmd):
+        if cmd["op"] == "delete":
+            conn = db.connect(w.ws)
+            try:
+                db.decide(conn, [conn.execute("SELECT id FROM asset WHERE key='C'").fetchone()[0]], "protect")
+            finally:
+                conn.close()
+        return real(cmd)
+    monkeypatch.setattr(w.link, "send_apply", protect)
+    _, done = bounded(w, "remove")
+    assert done["state"] == "failed" and not w.sent("delete") and w.has("C")
+
+
+def test_batch_needs_phone_protocol_even_when_it_advertises_space(w):
+    w.link.device["batch_room"] = 9_000_000_000
+    del w.link.device["batch_protocol"]
+    review = w.ap.review(w.conn)
+    assert review["needs_phone_update"] and "error" in w.ap.start(["remove"], False, review["review_token"])
+    assert not w.sent("delete")
+
+
+def test_workspace_budget_counts_existing_media_and_actual_free_space(w, monkeypatch):
+    from types import SimpleNamespace
+    from photocleaner import batches
+    monkeypatch.setattr(batches, "GB", 100)
+    monkeypatch.setattr(batches, "MEDIA_LIMIT", 900)
+    db.set_meta(w.conn, "batch.mac_free_at_start", "1500")
+    w.conn.commit()
+    scratch = w.ws / "scratch" / "example.mov"
+    scratch.parent.mkdir(exist_ok=True)
+    scratch.write_bytes(b"x" * 400)
+    derived = w.ws / "derived" / "example.mov"
+    derived.parent.mkdir(exist_ok=True)
+    derived.write_bytes(b"x" * 200)
+    monkeypatch.setattr(batches.shutil, "disk_usage", lambda _: SimpleNamespace(free=1600))
+    assert batches.room(w.conn, w.ws) == 300
+    monkeypatch.setattr(batches.shutil, "disk_usage", lambda _: SimpleNamespace(free=650))
+    assert batches.room(w.conn, w.ws) == 50
+    db.decide(w.conn, [w.id("C")], "remove")
+    assert batches.room(w.conn, w.ws) == 50
+
+
+def test_encoder_kernel_output_limit(tmp_path):
+    import sys
+    from photocleaner import video
+    file = tmp_path / "synthetic-output"
+    result = video._run([sys.executable, "-c", "import sys; open(sys.argv[1], 'wb').write(b'x' * 8192)", str(file)],
+                        max_file_bytes=1024)
+    assert result.returncode != 0 and file.stat().st_size <= 1024

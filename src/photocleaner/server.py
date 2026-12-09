@@ -1,15 +1,19 @@
 """Review screens, served to this Mac only."""
 from __future__ import annotations
 
+from contextlib import closing
+import fcntl
 import json
 import re
+import shutil
+import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from . import db, groups, log, media, plan, scan, video
+from . import db, groups, log, media, plan, scan, trial_hold, video
 from . import apply as apply_api
 from .link import Link
 
@@ -31,7 +35,8 @@ def _asset_json(conn, a: dict) -> dict:
             if a.get("origin") == "phone" and not a.get("analysed") else video.why_not(a)
         suggested = video.default_option(a)
         a["suggested"] = suggested["key"] if suggested else None
-        a["flag"] = "edited" if video.overridable(a) else None   # compressible, but only on your say-so
+        a["flag"] = video.flagged(a)   # compressible, but only on your say-so: cropped, edited, cinematic, slomo or prores
+        a["tags"] = video.tags(a)      # how it was shot: Quick video, 1080p, 30 fps…
         a["jobs"] = [dict(j) for j in conn.execute(
             "SELECT id, preset, status, out_bytes, seconds, detail FROM shrink_job WHERE asset_id=?", (a["id"],))]
     return a
@@ -235,8 +240,8 @@ class Handler(BaseHTTPRequestHandler):
         if q.get("action"):
             where += " AND id IN (SELECT asset_id FROM decision WHERE action=?)"
             args.append(q["action"])
-        if q.get("flag") == "edited":  # clips edited in Photos: compressible, but only on the owner's say-so
-            where += " AND video_class='edited' AND rendered_bytes > 0 AND subtypes=''"
+        if q.get("flag"):  # the kinds that are compressible only on the owner's say-so; ?flag=cropped is the Camera's own crops
+            where += f" AND kind='video' AND {video.CROPPED_SQL if q['flag'] == 'cropped' else video.FLAGGED_SQL}"
         if q.get("sitting") and (cond := plan.where(conn, q["sitting"])):
             where += f" AND ({cond})"
         month, margs = _month_clause(q)
@@ -266,7 +271,16 @@ class Handler(BaseHTTPRequestHandler):
         exact = conn.execute(
             "SELECT COALESCE(SUM(a.bytes),0) FROM grp g JOIN grp_member m ON m.grp_id=g.id JOIN asset a ON a.id=m.asset_id "
             "WHERE g.lens='exact' AND m.keeper=0").fetchone()[0]
+        shot: dict[str, list] = {}   # how the videos were shot: Quick video 1080p 30 fps, 4K 60 fps…
+        for r in conn.execute("SELECT * FROM asset WHERE kind='video' AND (origin!='phone' OR analysed=1)"):
+            t = video.tags(dict(r))
+            label = " ".join(x for x in t if x in ("Quick video", "Cinematic", "Slo-mo", "Time-lapse", "Screen recording", "Spatial", "ProRes")
+                             or x.endswith(" fps") or x in ("4K", "1080p", "720p", "4:3") or "×" in x) or "Unknown"
+            row = shot.setdefault(label, [0, 0])
+            row[0] += 1
+            row[1] += r["bytes"]
         return {
+            "shot": [{"label": k, "items": v[0], "bytes": v[1]} for k, v in sorted(shot.items(), key=lambda kv: -kv[1][1])],
             "root": db.get_meta(conn, "root"), "phone": self.link is not None,
             "processed": conn.execute("SELECT COUNT(*) FROM asset WHERE origin!='phone' OR analysed=1").fetchone()[0],
             "screenshots": conn.execute(
@@ -366,24 +380,33 @@ class Handler(BaseHTTPRequestHandler):
                 row = conn.execute("SELECT origin FROM asset WHERE id=?", (aid,)).fetchone()
                 if not row:
                     return self._json({"error": "not found"}, 404)
+                every = bool(body.get("every")) and row["origin"] == "phone" and self.link is not None
                 state = {"state": "ready"} if row["origin"] != "phone" else \
-                    self.link.request(conn, aid) if self.link else {"state": "offline"}
+                    self.link.request(conn, aid, every=every) if self.link else {"state": "offline"}
                 if state["state"] == "ready":  # where the files are on this Mac, for the native app
                     found = {r: self._original(conn, aid, (r,)) for r in ("photo", "video", "paired_video")}
                     state["files"] = {r: str(p) for r, p in found.items() if p and p.is_file()}
+                    if every:  # each of the item's files by what the phone calls it
+                        state["every"] = {f"{r['idx']}:{r['role']}": str(self.link._scratch_file(aid, r["idx"], r["filename"]))
+                                          for r in conn.execute("SELECT idx, role, filename FROM resource WHERE asset_id=? ORDER BY idx", (aid,))}
                 return self._json(state)
             if path == "/api/shrink":
-                return self._shrink(conn, int(body["asset_id"]), body.get("preset") or "source")
+                with self.link.lock if self.link else _preview_guard:
+                    return self._shrink(conn, int(body["asset_id"]), body.get("preset") or "source")
             if path == "/api/derived":
                 row = conn.execute("SELECT out_path FROM shrink_job WHERE id=? AND status='ready'",
                                    (int(body["job_id"]),)).fetchone()
                 return self._json({"file": row["out_path"]} if row else {"error": "not found"}, 200 if row else 404)
             if path == "/api/shrink/discard":
-                row = conn.execute("SELECT out_path FROM shrink_job WHERE id=?", (int(body["job_id"]),)).fetchone()
-                if row and row["out_path"]:
-                    Path(row["out_path"]).unlink(missing_ok=True)
-                conn.execute("DELETE FROM shrink_job WHERE id=?", (int(body["job_id"]),))
-                conn.commit()
+                with self.link.lock if self.link else _preview_guard:
+                    row = conn.execute("SELECT * FROM shrink_job WHERE id=?", (int(body["job_id"]),)).fetchone()
+                    if row and (row["status"] == "running" or (self.link and self.link.batch_sources is not None)
+                                or _pending_import(conn, row["out_path"])):
+                        return self._json({"error": "This copy is in use and must be retained."}, 409)
+                    if row and row["out_path"]:
+                        Path(row["out_path"]).unlink(missing_ok=True)
+                    conn.execute("DELETE FROM shrink_job WHERE id=?", (int(body["job_id"]),))
+                    conn.commit()
                 return self._json({"ok": True})
             return self._json({"error": "not found"}, 404)
         finally:
@@ -391,17 +414,26 @@ class Handler(BaseHTTPRequestHandler):
 
     def _shrink(self, conn, asset_id: int, preset: str):
         row = conn.execute("SELECT * FROM asset WHERE id=? AND kind='video'", (asset_id,)).fetchone()
+        if self.link and self.link.batch_sources is not None:
+            return self._json({"error": "A small Apply batch is using the encoder."}, 409)
         if not row:
             return self._json({"error": "not found"}, 404)
+        if trial_hold.held(conn, asset_id):
+            return self._json({"error": trial_hold.REASON}, 409)
         asset = dict(row)
         if preset not in {o["key"] for o in video.options(asset)}:
             return self._json({"error": video.why_not(asset) or "That option does not apply to this clip."}, 400)
+        out = self.workspace / "derived" / f"{asset_id}-{preset}.mov"
+        if _pending_import(conn, str(out)):
+            return self._json({"error": "This copy is needed to verify an earlier import."}, 409)
+        if conn.execute("SELECT 1 FROM shrink_job WHERE asset_id=? AND preset=? AND status='running'",
+                        (asset_id, preset)).fetchone():
+            return self._json({"ok": True})
         src = self._original(conn, asset_id, ("video",))
         if (not src or not src.is_file()) and asset["origin"] != "phone":
             return self._json({"error": "The original is not available."}, 400)
         if asset["origin"] == "phone" and not src and self.link.request(conn, asset_id)["state"] == "offline":
             return self._json({"error": "The phone is not connected, so the original cannot be fetched."}, 400)
-        out = self.workspace / "derived" / f"{asset_id}-{preset}.mov"
         conn.execute(
             "INSERT INTO shrink_job(asset_id, preset, status, out_path, detail) VALUES(?,?,'running',?,NULL) "
             "ON CONFLICT(asset_id, preset) DO UPDATE SET status='running', out_bytes=NULL, detail=NULL",
@@ -412,68 +444,131 @@ class Handler(BaseHTTPRequestHandler):
         return self._json({"ok": True})
 
 
-def _finish(workspace: Path, asset_id: int, preset: str, result: dict) -> dict:
-    conn = db.connect(workspace)
-    conn.execute("UPDATE shrink_job SET status=?, out_bytes=?, seconds=?, detail=? WHERE asset_id=? AND preset=?",
-                 (result["status"], result.get("out_bytes"), result.get("seconds"), result.get("detail"),
-                  asset_id, preset))
-    conn.commit()
-    conn.close()
+_preview_guard = threading.Lock()
+
+
+def _pending_import(conn, path):
+    return conn.execute("SELECT 1 FROM replacement WHERE out_path=? AND state IN ('sent','ambiguous')",
+                        (path,)).fetchone() is not None
+
+
+def _finish(workspace: Path, asset: dict, preset: str, result: dict, produced=None, out=None) -> dict:
+    with closing(db.connect(workspace)) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if "fingerprint" in asset and not conn.execute(
+                "SELECT 1 FROM asset WHERE id=? AND key=? AND fingerprint=?",
+                (asset["id"], asset["key"], asset["fingerprint"])).fetchone():
+            return {"status": "failed", "detail": "The source changed during encoding."}
+        if produced is not None:
+            produced.replace(out)
+        conn.execute("UPDATE shrink_job SET status=?,out_bytes=?,seconds=?,detail=? "
+                     "WHERE asset_id=? AND preset=? AND status='running'",
+                     (result["status"], result.get("out_bytes"), result.get("seconds"), result.get("detail"),
+                      asset["id"], preset))
+        conn.commit()
     return result
 
 
-def fetch_then_shrink(workspace: Path, link: Link | None, asset: dict, src: Path | None, out: Path, preset: str):
+def fetch_then_shrink(workspace: Path, link: Link | None, asset: dict, src: Path | None, out: Path, preset: str, checkpoint=None):
     """For a phone item the original is fetched first, then inspected again before any encoding."""
+    if link:
+        with link.lock:
+            link.encoding_sources[asset["id"]] += 1
+    try:
+        return _fetch_then_shrink(workspace, link, asset, src, out, preset, checkpoint)
+    except apply_api.Stop:
+        _finish(workspace, asset, preset, {"status": "failed", "detail": "Stopped. Review again to resume."})
+        raise
+    except Exception as exc:
+        return _finish(workspace, asset, preset, {"status": "failed", "detail": str(exc)})
+    finally:
+        if link:
+            with link.lock:
+                link.encoding_sources[asset["id"]] -= 1
+                if not link.encoding_sources[asset["id"]]:
+                    del link.encoding_sources[asset["id"]]
+
+
+def _fetch_then_shrink(workspace, link, asset, src, out, preset, checkpoint):
+    kind = video.flagged(asset)
+    real = None
     if asset["origin"] == "phone":
         deadline = time.time() + 3600
         while not src:
+            if checkpoint:
+                checkpoint()
             conn = db.connect(workspace)
-            state = link.request(conn, asset["id"])
+            state = link.request(conn, asset["id"], batch=checkpoint is not None)
             src = link.original(conn, asset["id"], "video")
             conn.close()
             if src:
                 break
+            if checkpoint and state["state"] == "offline":
+                deadline = time.time() + 3600
+                time.sleep(1)
+                continue
             if state["state"] in ("failed", "offline") or time.time() > deadline:
-                return _finish(workspace, asset["id"], preset, {
+                return _finish(workspace, asset, preset, {
                     "status": "failed", "detail": state.get("error") or "The original could not be fetched from the phone."})
             time.sleep(1)
+    if checkpoint:
+        checkpoint()
+        if src.stat().st_size != asset["reserved_bytes"]:
+            return _finish(workspace, asset, preset, {"status": "failed", "detail": "Source size changed since review."})
+    if asset["origin"] == "phone" or kind:
         try:
             real = media.analyse_video(src, None)
         except Exception as exc:
-            return _finish(workspace, asset["id"], preset, {"status": "failed", "detail": f"Cannot be read: {exc}"})
-        if video.overridable(asset):
-            # An edited clip, compressed on the owner's say-so. What was fetched is its edited version;
-            # the item stays marked as edited, and the file says how it has to be encoded.
-            asset = {**asset, "video_class": real["video_class"], "bitrate": real.get("bitrate"), "codec": real.get("codec")}
-            if preset != "asis" and not video.convertible(asset):
-                return _finish(workspace, asset["id"], preset, {
-                    "status": "failed", "detail": "On inspection, the edited version cannot be re-encoded safely ("
-                    + (video.why_not(asset) or "format not recognised") + "). It can still be kept as it is."})
-        else:
-            if real["video_class"] != asset.get("video_class"):  # the file itself has the last word on what kind of video this is
-                conn = db.connect(workspace)
-                conn.execute("UPDATE asset SET video_class=? WHERE id=?", (real["video_class"], asset["id"]))
-                conn.commit()
-                conn.close()
-                asset = {**asset, "video_class": real["video_class"]}
-            if not video.convertible(asset):
-                return _finish(workspace, asset["id"], preset, {
-                    "status": "failed", "detail": "On inspection: " + (video.why_not(asset) or "this clip is left alone.")})
+            return _finish(workspace, asset, preset, {"status": "failed", "detail": f"Cannot be read: {exc}"})
+    if kind:
+        # A flagged clip, compressed on the owner's say-so. What was fetched is the file to work from
+        # (the finished version, where the phone keeps one). The item keeps the kind it has in the
+        # index; the file alone says how it has to be encoded, and anything unfamiliar is refused.
+        asset = {**asset, "video_class": video.encode_class(real), "bitrate": real.get("bitrate"),
+                 "codec": real.get("codec"), "apple_only": True}
+        if preset != "asis" and not video.convertible(asset):
+            return _finish(workspace, asset, preset, {
+                "status": "failed", "detail": "On inspection, this file cannot be re-encoded safely ("
+                + ("its colour is not a kind this version knows how to keep" if not asset["video_class"]
+                   else video.NOT_CONVERTIBLE["hdr"]) + ")."
+                + (" It can still be kept as it is." if video.shown_file(asset) else "")})
+    elif real:
+        if real["video_class"] != asset.get("video_class"):  # the file itself has the last word on what kind of video this is
+            conn = db.connect(workspace)
+            conn.execute("UPDATE asset SET video_class=? WHERE id=? AND key=? AND fingerprint=?",
+                         (real["video_class"], asset["id"], asset["key"], asset["fingerprint"]))
+            conn.commit()
+            conn.close()
+            asset = {**asset, "video_class": real["video_class"]}
+        if not video.convertible(asset):
+            return _finish(workspace, asset, preset, {
+                "status": "failed", "detail": "On inspection: " + (video.why_not(asset) or "this clip is left alone.")})
+    if real:
         asset = {**asset, **{k: real[k] for k in ("width", "height", "fps", "duration", "audio_tracks")}}
-    return run_shrink(workspace, asset, src, out, preset)
+    return run_shrink(workspace, asset, src, out, preset, checkpoint=checkpoint)
 
 
-def run_shrink(workspace: Path, asset: dict, src: Path, out: Path, preset: str) -> dict:
-    with _encode_lock:  # one video at a time
-        result = video.shrink(src, out, {**asset, "bytes": src.stat().st_size}, preset)
+def run_shrink(workspace: Path, asset: dict, src: Path, out: Path, preset: str, checkpoint=None) -> dict:
+    with _encode_lock:  # bound hardware encodes and verification decodes together
+        if checkpoint:
+            checkpoint()
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=out.parent, prefix=".encode-") as temp, video.interruptible(checkpoint):
+            # An encoder orphaned by a crash must never write into a later attempt's file.
+            output = Path(temp) / out.name
+            result = video.shrink(src, output, {**asset, "bytes": src.stat().st_size}, preset)
+            if checkpoint:
+                checkpoint()
+            result = _finish(workspace, asset, preset, result,
+                             produced=output if result["status"] == "ready" else None, out=out)
     (log.event if result["status"] == "ready" else log.problem)(
         "video", f"encode {result['status']}", name=asset.get("name") or asset.get("key"), preset=preset,
         src=src.stat().st_size, out=result.get("out_bytes"), seconds=round(result.get("seconds") or 0, 1),
         why=None if result["status"] == "ready" else result.get("detail"))
-    return _finish(workspace, asset["id"], preset, result)
+    return result
 
 
-_encode_lock = threading.Lock()
+_encode_lock = threading.BoundedSemaphore(2)
 
 
 class AgentHandler(BaseHTTPRequestHandler):
@@ -499,19 +594,75 @@ class AgentHandler(BaseHTTPRequestHandler):
             self.close_connection = True
 
 
+class ReviewServer(ThreadingHTTPServer):
+    def server_close(self):
+        applier = getattr(self, "applier", None)
+        if applier and applier.thread and applier.thread.is_alive():
+            if applier.run.snapshot:
+                applier.run.closing.set()
+            else:
+                applier.request_cancel()
+            applier.thread.join()
+        if getattr(self, "agent", None):
+            self.agent.shutdown()
+            self.agent.server_close()
+            self.agent = None
+        super().server_close()
+        self.workspace_lock.close()
+
+
+def recover_workspace(workspace):
+    conn = db.connect(workspace)
+    try:
+        for row in conn.execute("SELECT out_path FROM shrink_job WHERE status='running' AND out_path IS NOT NULL"):
+            path = Path(row["out_path"])
+            if path.parent == workspace / "derived" and not _pending_import(conn, str(path)):
+                path.unlink(missing_ok=True)
+        conn.execute("UPDATE shrink_job SET status='failed', out_bytes=NULL, detail='Interrupted. Run it again.' "
+                     "WHERE status='running'")
+        # An interrupted change can have reached Photos. Reconcile on the next connection.
+        if conn.execute("SELECT 1 FROM batch WHERE state NOT IN ('done','failed','cancelled') LIMIT 1").fetchone():
+            db.set_meta(conn, "listed_stamp", "")
+        conn.commit()
+    finally:
+        conn.close()
+    for part in (workspace / "scratch").glob("*/*.part"):
+        part.unlink(missing_ok=True)
+    for temp in (workspace / "derived").glob(".encode-*"):
+        if temp.is_dir():
+            shutil.rmtree(temp)
+
+
 def serve(workspace: Path, port: int = 8765, link_port: int | None = None):
     """The review screens on this Mac only. With `link_port`, also a second listener for the paired phone."""
     workspace = workspace.resolve()
-    conn = db.connect(workspace)  # jobs interrupted by a restart are not left looking busy
-    conn.execute("UPDATE shrink_job SET status='failed', detail='Interrupted. Run it again.' WHERE status='running'")
-    conn.commit()
-    conn.close()
-    link = agent = None
-    if link_port is not None:
-        agent = ThreadingHTTPServer(("0.0.0.0", link_port), AgentHandler)
-        link = Link(workspace, agent.server_address[1])
-        agent.RequestHandlerClass = type("A", (AgentHandler,), {"link": link})
-        threading.Thread(target=agent.serve_forever, daemon=True).start()
-    httpd = ThreadingHTTPServer(("127.0.0.1", port), type("H", (Handler,), {"workspace": workspace, "link": link}))
-    httpd.link, httpd.agent = link, agent
-    return httpd
+    workspace.mkdir(parents=True, exist_ok=True)
+    lock = (workspace / "engine.lock").open("a")
+    agent = httpd = None
+    try:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise RuntimeError("Another Photo Cleaner engine is using this workspace.") from exc
+        handler = type("H", (Handler,), {"workspace": workspace, "link": None})
+        httpd = ReviewServer(("127.0.0.1", port), handler, bind_and_activate=False)
+        httpd.workspace_lock = lock
+        httpd.server_bind()
+        httpd.server_activate()
+        if link_port is not None:
+            agent = ThreadingHTTPServer(("0.0.0.0", link_port), AgentHandler)
+        recover_workspace(workspace)
+        if agent:
+            handler.link = Link(workspace, agent.server_address[1])
+            agent.RequestHandlerClass = type("A", (AgentHandler,), {"link": handler.link})
+            threading.Thread(target=agent.serve_forever, daemon=True).start()
+        httpd.link, httpd.agent = handler.link, agent
+        httpd.applier = apply_api.applier_for(workspace, handler.link)
+        return httpd
+    except BaseException:
+        if agent:
+            agent.server_close()
+        if httpd:
+            httpd.server_close()
+        lock.close()
+        raise

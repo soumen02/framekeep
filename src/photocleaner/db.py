@@ -1,6 +1,8 @@
 """The local record: what was found, how it was grouped, and what you decided."""
 from __future__ import annotations
 
+from . import whole_groups
+
 import sqlite3
 import time
 from pathlib import Path
@@ -104,6 +106,24 @@ CREATE TABLE IF NOT EXISTS ledger (    -- append-only: intent is written before 
     event TEXT NOT NULL,               -- intent | done | skipped | failed | cancelled | ambiguous
     detail TEXT
 );
+CREATE TABLE IF NOT EXISTS apply_run (
+    id INTEGER PRIMARY KEY, started_at REAL NOT NULL, kinds TEXT NOT NULL, manifest TEXT NOT NULL,
+    total INTEGER NOT NULL, state TEXT NOT NULL, message TEXT NOT NULL,
+    storage_alert TEXT, stop_requested INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS run_import (
+    run_id INTEGER NOT NULL, asset_key TEXT NOT NULL, tag TEXT NOT NULL, new_key TEXT NOT NULL, digest TEXT NOT NULL,
+    PRIMARY KEY(run_id,asset_key)
+);
+CREATE TABLE IF NOT EXISTS run_attempt (
+    run_id INTEGER NOT NULL REFERENCES apply_run(id), kind TEXT NOT NULL, asset_key TEXT NOT NULL,
+    album_id INTEGER NOT NULL, batch_id INTEGER NOT NULL, PRIMARY KEY(run_id,kind,asset_key,album_id)
+);
+CREATE TABLE IF NOT EXISTS batch_attempt (
+    kind TEXT NOT NULL, asset_key TEXT NOT NULL, album_id INTEGER NOT NULL DEFAULT 0,
+    batch_id INTEGER NOT NULL,
+    PRIMARY KEY(kind, asset_key, album_id)
+);
 CREATE TABLE IF NOT EXISTS archive_item (
     id INTEGER PRIMARY KEY,
     batch_id INTEGER NOT NULL, asset_key TEXT NOT NULL, name TEXT,
@@ -122,6 +142,8 @@ CREATE TABLE IF NOT EXISTS replacement (   -- a smaller copy of a video saved to
 """
 
 MIGRATIONS = [
+    ("batch", "run_id", "INTEGER"),
+    ("batch", "video_seconds", "REAL"),
     ("asset", "feature_print", "TEXT"),
     ("asset", "name", "TEXT"), ("asset", "origin", "TEXT NOT NULL DEFAULT 'folder'"),
     ("asset", "analysed", "INTEGER NOT NULL DEFAULT 1"), ("asset", "favorite", "INTEGER NOT NULL DEFAULT 0"),
@@ -132,6 +154,8 @@ MIGRATIONS = [
     ("replacement", "src_fingerprint", "TEXT"),
     ("album", "tag", "TEXT"),                                # so a repeated attempt never creates a draft album twice
     ("asset", "wanted", "INTEGER"),                          # 1 read it from the phone, 0 hold, NULL not decided yet
+    ("asset", "edit_by", "TEXT"),                            # who made the edit the phone records: camera, photos, ? (unreadable); NULL not read yet
+    ("asset", "edit_ops", "TEXT"),                           # what the edit is, e.g. Crop or Trim+Crop
     ("asset", "rendered_bytes", "INTEGER"),                  # an edited clip's edited version, kept by the phone as its own file
     ("asset", "frames", "TEXT"),                             # a clip's larger frames: 'count:across', '' none could be made
 ]
@@ -151,6 +175,7 @@ def connect(workspace: Path) -> sqlite3.Connection:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
     # Looking for files of the same size is asked on every poll; without this it slows with the library.
     conn.execute("CREATE INDEX IF NOT EXISTS resource_twin ON resource(role, bytes)")
+    conn.execute("CREATE INDEX IF NOT EXISTS resource_asset_role ON resource(asset_id, role)")
     return conn
 
 
@@ -235,10 +260,8 @@ def tray(conn) -> dict:
         "SELECT a.id, COALESCE(a.name, a.key) AS key, a.kind, a.bytes, d.action, d.source, d.preset FROM decision d JOIN asset a ON a.id=d.asset_id "
         "WHERE d.action IN ('remove','shrink','protect') ORDER BY a.bytes DESC").fetchall()
     items = [dict(r) for r in rows]
-    blocked = [dict(r) for r in conn.execute(
-        "SELECT g.id, g.lens, g.title FROM grp g WHERE g.lens IN ('exact','similar') AND NOT EXISTS ("
-        "  SELECT 1 FROM grp_member m LEFT JOIN decision d ON d.asset_id=m.asset_id "
-        "  WHERE m.grp_id=g.id AND COALESCE(d.action,'') != 'remove')").fetchall()]
+    groups = whole_groups.reviewed(conn)
+    blocked = [{k: g[k] for k in ("id", "lens", "title")} for g in groups if not g["confirmed"]]
     shrink = conn.execute(
         "SELECT COALESCE(SUM(a.bytes - j.out_bytes),0) FROM decision d JOIN asset a ON a.id=d.asset_id "
         "JOIN shrink_job j ON j.asset_id=a.id AND j.status='ready' AND j.id = ("
@@ -256,7 +279,7 @@ def tray(conn) -> dict:
         "shrink_count": sum(1 for i in items if i["action"] == "shrink"),
         "shrink_bytes_measured": shrink,
         "protected_count": sum(1 for i in items if i["action"] == "protect"),
-        "blocked_groups": blocked,
+        "blocked_groups": blocked, "confirmed_group_count": sum(g["confirmed"] for g in groups),
         "albums": albums,
         "can_undo": conn.execute("SELECT 1 FROM decision_log LIMIT 1").fetchone() is not None,
     }

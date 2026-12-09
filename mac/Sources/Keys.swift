@@ -15,7 +15,19 @@ extension Store {
     }
 
     func handleKey(_ e: NSEvent) -> Bool {
-        if e.modifierFlags.contains(.command) {      // only ⌘A is passed in with a modifier
+        if e.modifierFlags.contains(.command) {      // only ⌘A and ⌘C are passed in with a modifier
+            if e.charactersIgnoringModifiers == "c" {
+                let list: [Asset]
+                if let r = review { list = r.current.members.indices.contains(r.focus) ? [r.current.members[r.focus]] : [] }
+                else if usesBrowser { list = browser.targets }
+                else if [.exact, .similar].contains(screen) {
+                    let groups = visibleGroups(screen.rawValue)
+                    list = groups.isEmpty ? [] : groups[min(groupCursor, groups.count - 1)].members
+                } else { list = [] }
+                guard !list.isEmpty else { return false }
+                copyPictures(list)
+                return true
+            }
             guard review == nil, usesBrowser else { return false }
             browser.selectAll()
             return true
@@ -269,6 +281,7 @@ extension Store {
             keepAll(unit.members)
             moveUnit(1)
         case "l": toggleLock([a.id])
+        case "i": copyID([a])
         case "z": undo()
         case "f":
             zoomed.toggle()
@@ -318,12 +331,23 @@ extension Store {
         }
         let g = list[cur]
         let next = min(cur + (hideResolved ? 0 : 1), list.count - 1)
+        // A group you have already been part of the way through keeps every choice you made in it:
+        // only the photos with no choice yet are filled in.
+        let open = g.members.filter { decisions[$0.id] == nil }
+        let partly = !open.isEmpty && open.count < g.members.count
         switch e.ch {
         case "a":
-            settle(g.members, keep: g.members.first { $0.keeper == 1 }?.id ?? g.members[0].id)
+            let keeper = g.members.first { $0.keeper == 1 }?.id ?? g.members[0].id
+            if partly {
+                var changes = [Change(ids: open.map(\.id).filter { $0 != keeper }, action: "remove")]
+                if open.contains(where: { $0.id == keeper }) { changes.insert(Change(ids: [keeper], action: "keep"), at: 0) }
+                change(changes.filter { !$0.ids.isEmpty })
+            } else {
+                settle(g.members, keep: keeper)
+            }
             groupCursor = next
         case "e", "u":
-            keepAll(g.members)
+            keepAll(partly ? open : g.members)
             groupCursor = next
         case "z": undo()
         default: return false
@@ -391,6 +415,19 @@ extension Store {
                 if step == "zoom" { zoomIn(); continue }
                 if step == "edited" { showEdited(); try? await Task.sleep(nanoseconds: 800_000_000); continue }
                 if step == "yes" { answerOverride(include: true); continue }
+                if step.hasPrefix("through:") {    // through:2022 picks everything up to the end of that year on the Videos timeline
+                    let first = videoPool.filter { ($0.taken_at ?? 0) > 0 }.map { month($0) }.min()
+                    pickVideos(from: first, to: String(step.dropFirst(8)) + "-12")
+                    continue
+                }
+                if step == "bulk" { bulkForPeriod(); continue }
+                if step == "details" || step == "copydetails" {   // for the item in front: its details window, or its details as text
+                    let a = review.map { $0.focused } ?? browser.targets.first
+                    if let a { if step == "details" { detailsFor = a } else { copyDetails(a) } }
+                    continue
+                }
+                if step == "onecopy" { keepOneCopy(); try? await Task.sleep(nanoseconds: 800_000_000); continue }
+                if step.hasPrefix("recipe:"), let b = bulkAsk, let r = Recipe(rawValue: String(step.dropFirst(7))) { stage(b, r, includeKept: false); continue }
                 var flags: NSEvent.ModifierFlags = []
                 var body = step
                 if body.hasPrefix("cmd:") { flags.insert(.command); body = String(body.dropFirst(4)) }

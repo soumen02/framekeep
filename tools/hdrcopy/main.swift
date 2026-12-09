@@ -104,9 +104,12 @@ Task {
             throw reader.error ?? writer.error ?? NSError(domain: "hdrcopy", code: 2)
         }
         writer.startSession(atSourceTime: .zero)
-        let halve = maxFps > 0 && fps > maxFps * 1.5
+        // Down to the asked frame rate by keeping one frame in every `step`: 60 to 30 keeps every other
+        // one, 240 to 30 every eighth. Each kept frame stays at its own moment.
+        let step = maxFps > 0 && fps > maxFps * 1.5 ? max(2, Int((fps / maxFps).rounded())) : 1
+        let halve = step > 1
         let group = DispatchGroup()
-        pump(vin, vout, group, "video") { n in !halve || n % 2 == 1 }
+        pump(vin, vout, group, "video") { n in step == 1 || n % step == 1 }
         for (i, o, name) in copies { pump(i, o, group, name) }
         await withCheckedContinuation { c in group.notify(queue: .global()) { c.resume() } }
         await writer.finishWriting()
@@ -114,6 +117,7 @@ Task {
         report["error"] = (writer.error ?? reader.error)?.localizedDescription ?? ""
         report["source_fps"] = fps
         report["halved"] = halve
+        report["step"] = step
     } catch { report["status"] = "failed"; report["error"] = "\(error)" }
     done.signal()
 }

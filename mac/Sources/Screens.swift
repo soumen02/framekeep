@@ -25,8 +25,23 @@ struct OverviewView: View {
                         .font(.callout).foregroundStyle(.secondary)
                     Card { timeline }
                     Card {
+                        if let shot = s.shot, !shot.isEmpty {
+                            Text("Videos by how they were shot").font(.headline)
+                            Text("Quick video is one shot from Photo mode by holding the shutter. The size and frame rate are what you see when it plays.")
+                                .font(.caption).foregroundStyle(.secondary)
+                            Grid(alignment: .leading, horizontalSpacing: 28, verticalSpacing: 6) {
+                                ForEach(shot.prefix(14)) { k in
+                                    GridRow {
+                                        Text(k.label)
+                                        Text("\(k.items)").monospacedDigit().gridColumnAlignment(.trailing)
+                                        Text(sizeText(k.bytes)).monospacedDigit().gridColumnAlignment(.trailing)
+                                    }
+                                }
+                            }
+                            Divider().padding(.vertical, 4)
+                        }
                         Text("Videos by type").font(.headline)
-                        Text("Standard and HDR clips can be compressed; HDR stays HDR, with its Dolby Vision. Clips edited in Photos are flagged and left alone unless you choose to compress them. Slow motion, Cinematic and ProRes are left alone for now.")
+                        Text("Standard and HDR clips can be compressed; HDR stays HDR, with its Dolby Vision. Clips edited in Photos, Cinematic, slow motion and ProRes are flagged and left alone unless you choose to compress them.")
                             .font(.caption).foregroundStyle(.secondary)
                         Grid(alignment: .leading, horizontalSpacing: 28, verticalSpacing: 6) {
                             ForEach(s.video_classes) { k in
@@ -242,7 +257,7 @@ struct GroupCard: View {
                         MediaTile(asset: a, star: a.keeper == 1)
                             .frame(width: 112, height: 112)
                             .onTapGesture { store.reviewGroups(group.lens, title: store.screen.title, at: group.id, member: a.id) }
-                            .contextMenu { KeepMenu(asset: a, members: group.members) }
+                            .contextMenu { KeepMenu(asset: a, members: group.members); Divider(); PictureMenu(asset: a) }
                             .help("\(a.key)\n\(a.facts)" + (a.note.map { "\n\($0)" } ?? ""))
                     }
                 }
@@ -275,6 +290,7 @@ struct ItemsView: View {
                 }
             }
             .padding(.horizontal, 20).padding(.top, 10)
+            if video, !store.videoPool.isEmpty { VideoTimeline() }
             BrowserBar(model: store.browser, video: video || store.screen == .all)
             BrowserView(model: store.browser, items: store.items, title: store.screen.title, videoMode: video)
                 .overlay {
@@ -292,8 +308,9 @@ struct ItemsView: View {
 
     private var lead: String {
         switch store.screen {
-        case .videos where store.onlyEdited: "Clips edited in Photos. The phone keeps two files for each: the unedited original and the edited version you see. Select some, or all (⌘A), and press C to keep only the edited versions; you are told what that gives back and what it gives up before anything is staged. Open one (Return) to pick a smaller size instead."
-        case .videos: "Step 1: pick. Move the pointer across a tile to skim it. Select what to compress (C), delete (D) or lock (L); nothing here is ticked for you. Step 2: choose how each staged clip is compressed."
+        case .videos where store.onlyEdited && store.flagKind == "cropped": "Quick videos the camera cropped by itself: the phone holds the full 4:3 frame behind each 16:9 clip you see. Select some, or all (⌘A), and press C to keep one copy of each; you are told what that gives back and what it gives up before anything is staged."
+        case .videos where store.onlyEdited: "Clips that are left alone unless you say so: cropped by the camera, edited in Photos, Cinematic, slow motion and ProRes. Each tile says which. Select some, or all (⌘A), and press C; you are told what that gives back and what it gives up before anything is staged. Open one (Return) to pick a different option."
+        case .videos: "Drag across the timeline to narrow the grid to a stretch of months, then Compress these… gives the whole stretch one way of compressing. Or pick by hand: select and press C to compress, D to delete, L to lock. Nothing here is ticked for you."
         case .shots: "Screenshots and screen recordings. Nothing is ticked for you: some of these are tickets, receipts and codes you want. Select many at once, or walk the grid with S to keep and D to delete."
         default: "Everything the Mac has read" + (store.items.count >= 4000 ? ", first 4,000 by the current sort. Pick a period on the Overview to narrow it." : ".")
         }
@@ -303,6 +320,7 @@ struct ItemsView: View {
 // MARK: Tray
 
 struct TrayView: View {
+    @Environment(\.openWindow) private var openWindow
     @EnvironmentObject var store: Store
     @State private var confirming = false
     @State private var waiting: [ApplyPlan.Replaced] = []
@@ -321,12 +339,18 @@ struct TrayView: View {
                     Tile(value: "\(t.protected_count)", caption: "locked items. A locked item cannot be marked for deletion or compression anywhere until you unlock it.")
                     Tile(value: "\(t.albums.count)", caption: "draft albums" + (t.albums.isEmpty ? "" : ": " + t.albums.map { "\($0.name ?? "") (\($0.items ?? 0))" }.joined(separator: ", ")))
                 }
+                if let count = t.confirmed_group_count, count > 0 {
+                    Text("You confirmed deletion of every item in \(count) groups.").font(.callout)
+                }
                 if !t.blocked_groups.isEmpty {
                     Label("\(t.blocked_groups.count) group(s) have every item marked for deletion. Those are held back until one item in each is kept.", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                 }
                 HStack {
                     if store.summary?.phone == true {
-                        Button("Apply to iPhone…") { store.applying = true }
+                        Button(store.applyStatus == nil ? "Review and Apply…" : "View Apply details") {
+                            if store.applyStatus == nil { store.applying = true }
+                            else { openWindow(id: "apply-progress") }
+                        }
                             .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
                     }
                     if t.shrink_count > 0 {
@@ -336,28 +360,28 @@ struct TrayView: View {
                     Button("Undo last choice") { store.undo() }.disabled(!t.can_undo)
                     Button("Discard everything", role: .destructive) { confirming = true }
                 }
-                Card {
-                    if t.items.isEmpty { Text("Nothing staged.").foregroundStyle(.secondary) }
-                    ForEach(t.items) { i in
-                        HStack(spacing: 10) {
-                            RemoteImage(url: Store.base.appendingPathComponent("thumb/\(i.id)")).frame(width: 34, height: 34).clipShape(RoundedRectangle(cornerRadius: 4))
-                            Badge(["remove": "Delete", "shrink": "Compress", "protect": "Locked"][i.action] ?? i.action,
-                                  i.action == "remove" ? .red : i.action == "protect" ? .green : .blue).frame(width: 84, alignment: .leading)
-                            Text(i.key).lineLimit(1).truncationMode(.middle)
-                            if i.source == "preticked" { Text("exact copy").font(.caption).foregroundStyle(.secondary) }
-                            if let p = i.preset { Text(p).font(.caption).foregroundStyle(.secondary) }
-                            Spacer()
-                            Text(sizeText(i.bytes)).monospacedDigit().foregroundStyle(.secondary)
-                            Button("Clear") { store.decide([i.id], i.action == "remove" ? "keep" : nil) }.controlSize(.small)
-                        }
-                        Divider()
+                if t.items.isEmpty { Text("Nothing staged.").foregroundStyle(.secondary) }
+                ForEach(t.items) { i in
+                    HStack(spacing: 10) {
+                        RemoteImage(url: Store.base.appendingPathComponent("thumb/\(i.id)")).frame(width: 34, height: 34).clipShape(RoundedRectangle(cornerRadius: 4))
+                        Badge(["remove": "Delete", "shrink": "Compress", "protect": "Locked"][i.action] ?? i.action,
+                              i.action == "remove" ? .red : i.action == "protect" ? .green : .blue).frame(width: 84, alignment: .leading)
+                        Text(i.key).lineLimit(1).truncationMode(.middle)
+                        if i.source == "preticked" { Text("exact copy").font(.caption).foregroundStyle(.secondary) }
+                        if let p = i.preset { Text(p).font(.caption).foregroundStyle(.secondary) }
+                        Spacer()
+                        Text(sizeText(i.bytes)).monospacedDigit().foregroundStyle(.secondary)
+                        Button("Clear") { store.decide([i.id], i.action == "remove" ? "keep" : nil) }.controlSize(.small)
                     }
+                    .padding(.vertical, 3)
+                    .overlay(alignment: .bottom) { Divider() }
                 }
             }
         }
-        .task(id: store.applying) {
+        .task(id: store.applyStatus?.terminal) {
             await store.reloadDecisions()
-            waiting = (try? await store.get("api/apply/plan", ApplyPlan.self))?.replaced ?? []
+            guard store.summary?.phone == true, store.applyStatus?.terminal != false else { waiting = []; return }
+            waiting = (try? await store.get("api/apply/run-review", ApplyPlan.self))?.replaced ?? []
         }
         .confirmationDialog("Discard every choice and draft album?", isPresented: $confirming) {
             Button("Discard everything", role: .destructive) { store.simple("api/discard") }
@@ -369,33 +393,53 @@ struct TrayView: View {
 struct ApplySheet: View {
     @EnvironmentObject var store: Store
     @Environment(\.dismiss) var dismiss
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.dismissWindow) private var dismissWindow
     @State private var plan: ApplyPlan?
-    @State private var status: ApplyStatus?
-    @State private var running = false
     @State private var problem: String?
-    @State private var albums = true
-    @State private var copies = true
-    @State private var removals = true
-    @State private var replaced = false
-    @State private var archive = true
-
-    private var finished: Bool { ["done", "failed", "cancelled"].contains(status?.state ?? "") }
+    @State private var selection = ApplySelection()
+    @State private var starting = false
+    @State private var stopping = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(running ? (finished ? "Finished" : "Applying to the iPhone") : "Apply to the iPhone").font(.title2.weight(.semibold))
-            if running, let s = status { progress(s) } else if let p = plan { choices(p) } else { ProgressView().frame(maxWidth: .infinity, minHeight: 200) }
+            Text(store.applyStatus?.title ?? "Review and apply to the iPhone").font(.title2.weight(.semibold))
+            if let status = store.applyStatus {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) { progress(status) }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(idealHeight: 360)
+                if store.applyStatusUnavailable { Text("Reconnecting to the engine…").foregroundStyle(.secondary) }
+            } else if let plan {
+                choices(plan).disabled(starting)
+            } else if problem == nil {
+                ProgressView().frame(maxWidth: .infinity, minHeight: 200)
+            }
             if let problem { Label(problem, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
             HStack {
                 Spacer()
-                if running, !finished {
-                    Button("Stop after this step") { Task { _ = try? await store.post("api/apply/cancel", [:], Store.Reply.self) } }
+                if let status = store.applyStatus {
+                    if !status.terminal {
+                        Button(stopping ? "Stopping…" : "Stop after this step") { stop() }.disabled(stopping)
+                    }
+                    Button(status.terminal ? "Done" : "Close") {
+                        store.dismissApplyReceipt()
+                        dismissWindow(id: "apply-progress")
+                        store.applying = false
+                    }.keyboardShortcut(.cancelAction)
                 } else {
-                    Button(running ? "Done" : "Cancel") { close() }.keyboardShortcut(.cancelAction)
-                    if !running, let p = plan {
-                        Button("Apply") { start() }
+                    if plan?.connected != true || problem != nil {
+                        Button("Refresh review") { Task { await loadPlan() } }.disabled(starting)
+                        if plan == nil, selection.archive {
+                            Button("Return to automatic batches") { selection.archive = false }
+                        }
+                    }
+                    Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(starting)
+                    if let plan {
+                        Button("Apply selected choices") { start(plan) }
                             .buttonStyle(.borderedProminent)
-                            .disabled(!p.connected || p.needs_phone_update == true || kinds(p).isEmpty)
+                            .disabled(starting || !plan.connected || plan.needs_phone_update == true || selection.kinds(plan).isEmpty)
                     }
                 }
             }
@@ -403,31 +447,33 @@ struct ApplySheet: View {
         .padding(20)
         .frame(width: 640)
         .frame(minHeight: 420)
-        .task {
-            archive = UserDefaults.standard.object(forKey: "archive") as? Bool ?? true
-            if let s = try? await store.get("api/apply/status", ApplyStatus.self), !["idle", "done", "failed", "cancelled"].contains(s.state) {
-                status = s
-                running = true
-                await watch()
-            }
-            await loadPlan()
+        .interactiveDismissDisabled(starting)
+        .task(id: selection.archive) {
+            if store.applyStatus == nil { await loadPlan() }
         }
+        .onChange(of: selection.copies) { _, _ in selection.replaced = false }
     }
 
     private func loadPlan() async {
+        plan = nil
+        problem = nil
+        selection.replaced = false
+        let archive = selection.archive
         do {
-            let p = try await store.get("api/apply/plan", ApplyPlan.self)
+            let p = try await store.get(archive ? "api/apply/plan" : "api/apply/run-review", ApplyPlan.self)
+            guard !Task.isCancelled, archive == selection.archive else { return }
+            if archive && p.small_batches_only == true {
+                selection.archive = false
+                return
+            }
+            guard archive || p.review_token?.isEmpty == false else {
+                problem = "The engine did not provide an approval token. Refresh the review before applying."
+                return
+            }
             plan = p
-        } catch { problem = "The plan could not be read from the engine." }
-    }
-
-    private func kinds(_ p: ApplyPlan) -> [String] {
-        var k: [String] = []
-        if albums, !p.albums.isEmpty { k.append("album") }
-        if copies, !p.shrinks.isEmpty { k.append("shrink") }
-        if removals, p.removals.contains(where: { $0.blocked != true }) { k.append("remove") }
-        if replaced, !p.replaced.isEmpty { k.append("replaced") }
-        return k
+        } catch {
+            if !Task.isCancelled, archive == selection.archive { problem = "The plan could not be read from the engine." }
+        }
     }
 
     @ViewBuilder private func choices(_ p: ApplyPlan) -> some View {
@@ -435,39 +481,67 @@ struct ApplySheet: View {
             Label("The phone is not connected. Open Cleaner Link on the phone and keep it on screen.", systemImage: "iphone.slash").foregroundStyle(.orange)
         }
         if p.needs_phone_update == true {
-            Label("The Cleaner Link app on the phone is an older version that can only read. Install the current one before applying.", systemImage: "arrow.down.app").foregroundStyle(.orange)
+            Label("Install the current Cleaner Link build on the iPhone to use this Apply mode.", systemImage: "arrow.down.app").foregroundStyle(.orange)
         }
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                let live = p.removals.filter { $0.blocked != true }
-                section($removals, "Delete \(live.count) items · \(sizeText(p.remove_bytes))", live.isEmpty,
-                        "The phone asks you to confirm. Deleted items go to Recently Deleted on the phone for 30 days; the space comes back when you empty it there. An exact copy's albums and favourite mark are passed to the copy that stays.") {
-                    names(live.map { "\($0.key) · \(sizeText($0.bytes)) · \($0.reason ?? "")" })
-                }
-                let unmade = p.shrinks.filter { !$0.ready }.count
-                section($copies, "Compress \(p.shrinks.count) videos", p.shrinks.isEmpty,
-                        "Each smaller copy is saved next to its original with the original's date, place and albums, then checked. The original stays until you approve removing it in a second step: press Apply again afterwards and tick that line."
-                        + (unmade > 0 ? " \(unmade) still have to be encoded on this Mac first, which happens as part of this and can take a few minutes for long clips." : "")) {
-                    names(p.shrinks.map { "\($0.key) · \(sizeText($0.src_bytes))" + ($0.ready ? " → \(sizeText($0.out_bytes))" : " · to be encoded") })
-                }
-                if !p.replaced.isEmpty {
-                    section($replaced, "Remove \(p.replaced.count) originals whose smaller copy is saved and checked", false,
-                            "This is the second approval. It frees \(sizeText(p.replaced.reduce(0) { $0 + $1.bytes - ($1.out_bytes ?? 0) })).") {
-                        names(p.replaced.map { "\($0.key) · \(sizeText($0.bytes))" })
+                if !selection.archive {
+                    Text("Approve once for all selected items below. Photo Cleaner processes them in small batches while the Mac app stays open. You can close this review. Keep Cleaner Link open on the iPhone for transfers and deletion prompts.")
+                        .font(.callout)
+                    Text("Storage warnings appear in the main window. Allow Mac notifications to receive them while Photo Cleaner is in the background.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if let room = p.phone_room, let mac = p.mac_room {
+                        Text("Available for processing · \(sizeText(room)) on iPhone · \(sizeText(mac)) on Mac.")
+                            .font(.caption)
                     }
                 }
-                section($albums, "Create \(p.albums.count) albums", p.albums.isEmpty, "Adds albums only. Nothing is moved or removed, and an existing album with the same name is never reused.") {
-                    names(p.albums.map { "\($0.name) · \($0.count) items" + ($0.same_title_exists == true ? " · an album with this name already exists; a new one is made" : "") })
+                if p.connected, let reasons = p.deferred_reasons, !reasons.isEmpty {
+                    ForEach(reasons.keys.sorted(), id: \.self) { reason in
+                        Text("\(reason) · \(reasons[reason] ?? 0) videos deferred")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                let live = p.removals.filter { $0.blocked != true }
+                section($selection.removals, "Delete \(live.count) \(live.count == 1 ? "item" : "items") · \(sizeText(p.remove_bytes))", live.isEmpty,
+                        "Selected by default from your Tray, including exact copies ticked for you. The iPhone asks you to confirm. Photos keeps deleted items in Recently Deleted for up to 30 days. An exact copy's albums and favourite mark are passed to the copy that stays.") {
+                    names(live) { "\($0.key) · \(sizeText($0.bytes)) · \($0.reason ?? "")" }
+                }
+                let unmade = p.shrinks.filter { !$0.ready && $0.preset != "asis" }.count
+                section($selection.copies, "Compress \(p.shrinks.count) \(p.shrinks.count == 1 ? "video" : "videos")", p.shrinks.isEmpty,
+                        "Selected by default for videos staged for compression, using each video's staged setting. Each copy is saved and checked on the iPhone. Originals are kept by default."
+                        + (unmade > 0 ? " \(unmade) still have to be encoded on this Mac first, which happens as part of this and can take a few minutes for long clips." : "")) {
+                    names(p.shrinks) {
+                        let operation = $0.ready ? "prepared copy" : ($0.preset == "asis" ? "keep rendered file" : "encode")
+                        return "\($0.key) · \(sizeText($0.src_bytes)) · \(operation) · \($0.preset ?? "suggested setting")"
+                    }
+                }
+                let future = selection.includesFutureOriginals(p)
+                if !p.replaced.isEmpty || future {
+                    section($selection.replaced, "Delete originals after their copies are verified", false,
+                            "Off by default. " + (future
+                                ? "Turn on to include the originals of videos selected above, once their copies are saved and checked during this run. "
+                                : "") + (p.replaced.isEmpty ? "" : "\(p.replaced.count) already verified for removal. ") + "The iPhone asks you to confirm deletion.") {
+                        names(p.replaced) { "\($0.key) · \(sizeText($0.bytes))" }
+                    }
+                }
+                section($selection.albums, "Create \(p.albums.count) \(p.albums.count == 1 ? "album" : "albums")", p.albums.isEmpty, "Your staged albums are selected by default. Photos creates a separate album when a name is already in use.") {
+                    names(p.albums) { "\($0.name) · \($0.count) items" + ($0.same_title_exists == true ? " · an album with this name already exists; a new one is made" : "") }
                 }
                 Divider()
-                Toggle(isOn: $archive) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Keep a backup on this Mac of everything removed (\(sizeText(p.archive.bytes_needed)))")
-                        Text("Saved to \(p.archive.path ?? "") and checked against the phone before each removal. It is only a safety net: delete that folder whenever you are happy with the result. Turn off to skip it: Recently Deleted on the phone (30 days) is then the only way back.")
-                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    }
+                if p.small_batches_only != true {
+                    Toggle("Use the full Tray and permanently archive removed originals on this Mac", isOn: $selection.archive)
                 }
-                .disabled(!(removals || replaced))
+                Text(selection.archive ? "Full Tray mode. The archive is \(p.archive.path ?? ""). The small-batch storage limit applies only with this option off."
+                     : "No permanent Mac backup. You can recover removed originals in Photos → Recently Deleted for up to 30 days. If video processing runs out of room, it can resume once storage becomes available.")
+                    .font(.caption).foregroundStyle(.secondary)
+                if let held = p.trial_held, held > 0 {
+                    Text("The \(held) original and result items from the album trial are excluded from compression and removal.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if let groups = p.whole_groups, !groups.isEmpty {
+                    Text("Your removal choices include every item in \(groups.count) confirmed groups (\(Set(groups.values.flatMap { $0 }).count) items).")
+                        .font(.callout)
+                }
                 if !p.blocked.isEmpty {
                     Label("\(p.blocked.count) group(s) are held back because every item in them is marked for deletion.", systemImage: "exclamationmark.triangle.fill")
                         .font(.callout).foregroundStyle(.orange)
@@ -480,7 +554,7 @@ struct ApplySheet: View {
 
     private func section<C: View>(_ on: Binding<Bool>, _ title: String, _ empty: Bool, _ text: String, @ViewBuilder list: () -> C) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Toggle(isOn: on) { Text(title).font(.headline) }.disabled(empty)
+            Toggle(isOn: empty ? .constant(false) : on) { Text(title).font(.headline) }.disabled(empty)
             if !empty {
                 Text(text).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 list()
@@ -489,24 +563,44 @@ struct ApplySheet: View {
         .opacity(empty ? 0.5 : 1)
     }
 
-    private func names(_ rows: [String]) -> some View {
+    private func names<Row>(_ rows: [Row], label: @escaping (Row) -> String) -> some View {
         VStack(alignment: .leading, spacing: 1) {
-            ForEach(Array(rows.prefix(6).enumerated()), id: \.offset) { _, r in Text(r).font(.caption).monospacedDigit().lineLimit(1).truncationMode(.middle) }
-            if rows.count > 6 { Text("and \(rows.count - 6) more").font(.caption).foregroundStyle(.secondary) }
+            ForEach(rows.indices.prefix(6), id: \.self) { index in
+                Text(label(rows[index])).font(.caption).monospacedDigit().lineLimit(1).truncationMode(.middle)
+            }
+            if rows.count > 6 {
+                DisclosureGroup("Show \(rows.count - 6) more") {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        ForEach(rows.indices.dropFirst(6), id: \.self) { index in
+                            Text(label(rows[index])).font(.caption).monospacedDigit()
+                        }
+                    }
+                }
+                .font(.caption)
+            }
         }
         .padding(.leading, 20)
     }
 
     @ViewBuilder private func progress(_ s: ApplyStatus) -> some View {
-        if s.state == "confirm_on_phone" {
-            Label("Confirm on your iPhone", systemImage: "iphone.radiowaves.left.and.right").font(.title3.weight(.semibold)).foregroundStyle(Color.accentColor)
+        if !s.detail.isEmpty { Text(s.detail).fixedSize(horizontal: false, vertical: true) }
+        if !s.terminal {
+            Text("You can use the library or close this window while cleanup continues.")
+                .font(.caption).foregroundStyle(.secondary)
         }
-        if finished, s.state == "done", (plan?.replaced.isEmpty == false || (s.results?.imported ?? 0) > 0), (s.results?.removed ?? 0) == 0 {
-            Label("The smaller copies are on the phone. Their originals are still there: open Apply again and tick “Remove originals” to free the space.", systemImage: "info.circle")
-                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        if let p = s.progress, p.total > 0 {
+            ProgressView(value: Double(min(p.done, p.total)), total: Double(p.total)) {
+                Text("\(p.done) of \(p.total) steps completed").monospacedDigit()
+            }
         }
-        Text(s.message ?? "").fixedSize(horizontal: false, vertical: true)
-        if !finished, let p = s.progress { ProgressView(value: Double(p.done), total: Double(max(p.total, 1))) }
+        if !s.terminal, let video = s.video_estimate, video.remaining_clips > 0 {
+            Text("\(video.remaining_clips) videos · \(ByteCountFormatter.string(fromByteCount: video.remaining_source_bytes, countStyle: .decimal)) of source media at the last batch boundary.")
+            Text(video.seconds.map {
+                let duration = Duration.seconds($0).formatted(.units(allowed: [.hours, .minutes], width: .abbreviated))
+                return "About \(duration) of video processing. Library refreshes, pauses and original removal take additional time."
+            } ?? "Measuring transfer and processing times across different clip sizes.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
         if let r = s.results {
             Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 4) {
                 GridRow { Text("Deleted"); Text("\(r.removed ?? 0)").monospacedDigit() }
@@ -516,53 +610,54 @@ struct ApplySheet: View {
             }
             if let failed = r.failed, !failed.isEmpty {
                 Text("\(failed.count) left as they were").font(.headline).padding(.top, 4)
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 3) {
-                        ForEach(Array(failed.enumerated()), id: \.offset) { _, f in
-                            Text("\(f.key ?? "?"): \(f.why ?? "")").font(.caption).fixedSize(horizontal: false, vertical: true)
-                        }
-                    }.frame(maxWidth: .infinity, alignment: .leading)
-                }.frame(maxHeight: 160)
-            }
-        }
-    }
-
-    private func start() {
-        guard let p = plan else { return }
-        problem = nil
-        UserDefaults.standard.set(archive, forKey: "archive")   // your last answer is the next default
-        Log.write("apply", "start: \(kinds(p).joined(separator: ",")), backup \(archive)")
-        Task {
-            guard let r = try? await store.post("api/apply", ["kinds": kinds(p), "archive": archive], ApplyStatus.Started.self) else {
-                problem = "The engine did not accept the request."
-                return
-            }
-            if let e = r.error {
-                problem = e
-                return
-            }
-            running = true
-            await watch()
-        }
-    }
-
-    private func watch() async {
-        while !Task.isCancelled {
-            if let s = try? await store.get("api/apply/status", ApplyStatus.self) {
-                if s.state != status?.state { Log.write("apply", "\(s.state): \(s.message ?? "")") }
-                status = s
-                if finished {
-                    for f in s.results?.failed ?? [] { Log.write("apply", "left as it was: \(f.key ?? "?"): \(f.why ?? "")") }
-                    break
+                LazyVStack(alignment: .leading, spacing: 3) {
+                    ForEach(Array(failed.enumerated()), id: \.offset) { _, f in
+                        Text("\(f.key ?? "?"): \(f.why ?? "")").font(.caption).fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
-            try? await Task.sleep(nanoseconds: 700_000_000)
         }
     }
 
-    private func close() {
-        dismiss()
-        Task { await store.load() }
+    private func start(_ plan: ApplyPlan) {
+        let archive = selection.archive
+        guard !starting, store.applyStatus == nil, archive == (plan.review_token == nil) else { return }
+        var body: [String: Any] = ["kinds": selection.kinds(plan), "archive": archive]
+        if let token = plan.review_token { body["review_token"] = token }
+        starting = true
+        problem = nil
+        Task {
+            defer { starting = false }
+            do {
+                let reply = try await store.post(archive ? "api/apply" : "api/apply/run", body, ApplyStatus.Started.self)
+                if let error = reply.error {
+                    await loadPlan()
+                    problem = error
+                } else {
+                    store.applyStarted(reply, automaticBatches: !archive)
+                    store.applying = false
+                    openWindow(id: "apply-progress")
+                }
+            } catch {
+                problem = "The engine did not confirm the request. Check progress before trying again."
+            }
+        }
+    }
+
+    private func stop() {
+        stopping = true
+        Task {
+            do {
+                let reply = try await store.post("api/apply/cancel", [:], Store.Reply.self)
+                if let error = reply.error {
+                    problem = error
+                    stopping = false
+                }
+            } catch {
+                problem = "The stop request could not be confirmed. Try again."
+                stopping = false
+            }
+        }
     }
 }
 

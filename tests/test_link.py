@@ -59,7 +59,7 @@ class FakePhone:
                     item = self.library[key]
                     header = {"op": "rendition", "id": key}
                     if item["rec"]["type"] == "video":
-                        header["video"] = {"codec": "avc1", "fps": 30, "audio_tracks": 1, "video_tracks": 1}
+                        header["video"] = {"codec": "avc1", "fps": 30, "audio_tracks": 1, "video_tracks": 1, **item.get("video", {})}
                     self.call(header, item["preview"])
             elif cmd["cmd"] == "frames":
                 for key in cmd["ids"]:
@@ -263,6 +263,23 @@ def test_a_list_that_arrives_short_deletes_nothing(rig):
     assert phone.call({"op": "poll"})["cmd"] == "manifest"          # it asks again
 
 
+def test_resuming_a_listing_after_a_mac_restart_requires_a_new_connection(rig):
+    import json
+    link, phone, conn = rig
+    phone.run()
+    before = rows(conn, "SELECT id,key FROM asset ORDER BY id")
+    phone.link = Link(link.ws, 0)
+    phone.link.idle_wait = 0
+    tail = [item["rec"] for item in list(phone.library.values())[1:]]
+    reply = phone.call({"op": "manifest", "last": True, "stamp": "7:1"}, json.dumps(tail).encode())
+    assert "error" in reply and not phone.link.pages
+    assert rows(conn, "SELECT id,key FROM asset ORDER BY id") == before
+    phone.commands.clear()
+    phone.run()
+    assert "manifest" in phone.commands
+    assert rows(conn, "SELECT id,key FROM asset ORDER BY id") == before
+
+
 def test_a_request_from_before_the_phone_reconnected_is_given_no_work(rig):
     import threading
     link, phone, conn = rig
@@ -353,9 +370,91 @@ def test_an_edited_clip_is_compressed_from_its_edited_version_and_stays_marked_e
     phone.run()
     src = link.original(conn, asset["id"], "video")
     assert src.read_bytes() == shown                                   # the edited version is what was fetched
+    # Asked for every file, the untouched original and the phone's record of the edit come too.
+    assert link.request(conn, asset["id"], every=True)["state"] == "queued"
+    phone.run()
+    assert link.request(conn, asset["id"], every=True)["state"] == "ready"
+    folder = link.ws / "scratch" / str(asset["id"])
+    assert (folder / "0.mov").read_bytes() == original and (folder / "1.plist").read_bytes() == b"x" * 900
+    assert link.original(conn, asset["id"], "video").read_bytes() == shown   # and what is shown stays what is shown
 
     kept = server.fetch_then_shrink(link.ws, link, asset, src, tmp_path / "asis.mov", "asis")
     assert kept["status"] == "ready" and (tmp_path / "asis.mov").read_bytes() == shown
     smaller = server.fetch_then_shrink(link.ws, link, asset, src, tmp_path / "source.mov", "source")
     assert smaller["status"] == "ready" and smaller["out_bytes"] < len(shown)
     assert conn.execute("SELECT video_class FROM asset WHERE key='V'").fetchone()[0] == "edited"
+
+
+def test_prores_and_slow_motion_from_the_phone_are_flagged_listed_and_counted_apart(rig):
+    from photocleaner import plan, server, video
+    link, phone, conn = rig
+    phone.add("P", jpeg(21) * 400, created=1_780_001_000, kind="video", duration=6.0, w=2160, h=3840)
+    phone.library["P"]["video"] = {"codec": "apch"}
+    # Slow motion as the phone keeps it when nobody rendered it: marked edited, one file, 240 frames a second.
+    phone.add("S", jpeg(22) * 40, created=1_780_001_100, kind="video", duration=3.0, w=1080, h=1920, edited=True, subtypes=["slomo"])
+    phone.library["S"]["video"] = {"codec": "hvc1", "fps": 240}
+    phone.add("N", jpeg(23) * 40, created=1_780_001_200, kind="video", duration=3.0, w=1920, h=1080)
+    phone.run()
+    rows = {r["key"]: dict(r) for r in conn.execute("SELECT * FROM asset WHERE kind='video'")}
+    assert rows["P"]["video_class"] == "prores" and video.flagged(rows["P"]) == "prores"
+    assert rows["S"]["video_class"] == "edited" and video.flagged(rows["S"]) == "slomo" and not video.shown_file(rows["S"])
+    assert video.flagged(rows["N"]) is None
+    picked = {r["key"] for r in conn.execute(f"SELECT key FROM asset WHERE kind='video' AND {video.FLAGGED_SQL}")}
+    assert picked == {"P", "S"}
+    shown = server._asset_json(conn, conn.execute("SELECT * FROM asset WHERE key='P'").fetchone())
+    assert shown["flag"] == "prores" and shown["suggested"] is None
+    over = plan.overview(conn, link)
+    assert (over["single_items"], over["edited_items"]) == (2, 0)
+    assert over["single_bytes"] == rows["P"]["bytes"] + rows["S"]["bytes"]
+    # Staged on the owner's say-so, with nothing chosen: the gentlest option is what counts.
+    db.decide(conn, [rows["P"]["id"]], "shrink")
+    conn.commit()
+    after = plan.overview(conn, link)
+    assert after["single_items"] == 1 and after["staged_bytes"] > over["staged_bytes"]
+
+
+def _edit_record(bundle: str, *steps: str) -> bytes:
+    """The record the phone keeps beside an edited item, in the form the Camera and Photos write it."""
+    import json, plistlib, zlib
+    body = json.dumps({"formatVersion": 1, "adjustments": [{"identifier": s, "enabled": True, "settings": {}} for s in steps]})
+    squeeze = zlib.compressobj(wbits=-15)
+    return plistlib.dumps({"adjustmentEditorBundleID": bundle, "adjustmentFormatIdentifier": "com.apple.photo",
+                           "adjustmentData": squeeze.compress(body.encode()) + squeeze.flush()})
+
+
+def test_a_clip_the_camera_cropped_is_told_apart_from_one_edited_by_hand(rig):
+    from photocleaner import plan, server, video
+    link, phone, conn = rig
+
+    def two_files(key, record, **extra):
+        data = jpeg(len(phone.library) + 30) * 60
+        phone.add(key, data, created=1_780_002_000 + len(phone.library), kind="video", duration=4.0, edited=True, **extra)
+        item = phone.library[key]
+        shown = data[: len(data) * 3 // 4]
+        item["rec"]["resources"] = [{"type": "video", "name": f"{key}.MOV", "size": len(data)},
+                                    {"type": "adjustment_data", "name": "Adjustments.plist", "size": len(record)},
+                                    {"type": "full_size_video", "name": "FullSizeRender.mov", "size": len(shown)}]
+        item["files"] = [data, record, shown]
+
+    two_files("Q", _edit_record("com.apple.camera", "Crop"), w=1440, h=1920)             # held shutter in Photo mode
+    two_files("T", _edit_record("com.apple.mobileslideshow", "Trim", "Crop"), w=1080, h=1920)   # trimmed and cropped in Photos
+    two_files("C", _edit_record("com.apple.camera", "Trim"), w=1080, h=1920)             # trimmed from the Camera's own preview
+    two_files("X", b"not a record at all", w=1440, h=1920)
+    phone.run(limit=200)
+    rows = {r["key"]: dict(r) for r in conn.execute("SELECT * FROM asset WHERE kind='video'")}
+    assert (rows["Q"]["edit_by"], rows["Q"]["edit_ops"]) == ("camera", "Crop")
+    assert (rows["T"]["edit_by"], rows["T"]["edit_ops"]) == ("photos", "Trim+Crop")
+    assert (rows["X"]["edit_by"], rows["X"]["edit_ops"]) == ("?", "?")
+    assert [video.flagged(rows[k]) for k in "QTCX"] == ["cropped", "edited", "edited", "edited"]   # only a lone Camera crop counts
+    assert video.tags(rows["Q"]) == ["Quick video", "1080p", "30 fps", "H.264", "cropped by camera"]
+    assert video.tags(rows["T"])[-1] == "edited by you" and video.tags(rows["X"])[0] == "Quick video"
+    assert {r["key"] for r in conn.execute(f"SELECT key FROM asset WHERE {video.CROPPED_SQL}")} == {"Q"}
+    opts = video.options(rows["Q"])
+    assert opts[0]["key"] == "asis" and "un-cropped" in opts[0]["detail"] and video.default_option(rows["Q"]) is None
+    assert not (link.ws / "scratch" / str(rows["Q"]["id"])).exists()        # the record was read and not kept
+    over = plan.overview(conn, link)
+    assert (over["cropped_items"], over["edited_items"], over["edits_unread"]) == (1, 3, 0)
+    assert over["cropped_spare"] == rows["Q"]["bytes"] - rows["Q"]["rendered_bytes"]
+    assert link.status(conn)["edits_left"] == 0 and link.stage == "ready"
+    shown = server._asset_json(conn, conn.execute("SELECT * FROM asset WHERE key='Q'").fetchone())
+    assert shown["flag"] == "cropped" and "Quick video" in shown["tags"]

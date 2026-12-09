@@ -13,6 +13,8 @@ final class Agent: ObservableObject {
     @Published var detail = ""
     @Published var access = ""
     @Published var visibleItems = 0
+    @Published var progress: CleanupProgress?
+    let storageNotifications = StorageNotifications()
 
     private var hosts: [String] = []
     private var port = 0
@@ -35,7 +37,8 @@ final class Agent: ObservableObject {
 
     init() {
         let d = UserDefaults.standard
-        if let code = d.string(forKey: "pair") ?? d.string(forKey: "pairing") { _ = pair(code) }
+        cleanTransferFiles()
+        if let code = d.string(forKey: "pairing") ?? d.string(forKey: "pair") { _ = pair(code) }
     }
 
     // MARK: pairing
@@ -55,6 +58,7 @@ final class Agent: ObservableObject {
         key = SymmetricKey(data: raw)
         base = nil
         UserDefaults.standard.set(code, forKey: "pairing")
+        UserDefaults.standard.removeObject(forKey: "pair")
         paired = true
         start()
         return true
@@ -64,7 +68,10 @@ final class Agent: ObservableObject {
         running = false
         key = nil
         UserDefaults.standard.removeObject(forKey: "pairing")
+        UserDefaults.standard.removeObject(forKey: "pair")
         paired = false
+        progress = nil
+        storageNotifications.update(nil)
         say("Not connected")
     }
 
@@ -84,34 +91,37 @@ final class Agent: ObservableObject {
     private func loop() {
         DispatchQueue.main.async { UIApplication.shared.isIdleTimerDisabled = true }
         while running {
-            do {
-                guard try ensureAccess() else {
-                    say("Photo access is off", "Allow access in Settings, then come back.")
+            // This detached thread has no run loop to drain temporary Foundation and PhotoKit objects.
+            autoreleasepool {
+                do {
+                    guard try ensureAccess() else {
+                        say("Photo access is off", "Allow access in Settings, then come back.")
+                        Thread.sleep(forTimeInterval: 3)
+                        return
+                    }
+                    if !saidHello { try hello() }
+                    if !notes.isEmpty {   // what went wrong here since the last contact, for the Mac's log
+                        _ = try call(["op": "note", "text": notes.suffix(8).joined(separator: " | ")])
+                        notes = []
+                    }
+                    let cmd = try call(["op": "poll", "batch_room": batchRoom()], timeout: 60).0   // the Mac answers within about 20 s
+                    switch cmd["cmd"] as? String {
+                    case "hello": saidHello = false
+                    case "manifest": try sendManifest()
+                    case "renditions": try sendRenditions(cmd["ids"] as? [String] ?? [])
+                    case "frames": try sendFrames(cmd["ids"] as? [String] ?? [])
+                    case "hash": try sendHashes(cmd["items"] as? [[String: Any]] ?? [])
+                    case "fetch": sendOriginal(cmd["id"] as? String ?? "", cmd["idx"] as? [Int] ?? [], bounded: cmd["bounded"] as? Bool == true)
+                    case "apply": handleApply(cmd)
+                    default: say("Connected", "Waiting for the Mac. Keep this screen open.")
+                    }
+                } catch {
+                    saidHello = false
+                    base = nil
+                    notes.append("lost the Mac: \(error.localizedDescription)")
+                    say("Looking for the Mac…", error.localizedDescription)
                     Thread.sleep(forTimeInterval: 3)
-                    continue
                 }
-                if !saidHello { try hello() }
-                if !notes.isEmpty {   // what went wrong here since the last contact, for the Mac's log
-                    _ = try call(["op": "note", "text": notes.suffix(8).joined(separator: " | ")])
-                    notes = []
-                }
-                let cmd = try call(["op": "poll"], timeout: 60).0   // the Mac answers within about 20 s
-                switch cmd["cmd"] as? String {
-                case "hello": saidHello = false
-                case "manifest": try sendManifest()
-                case "renditions": try sendRenditions(cmd["ids"] as? [String] ?? [])
-                case "frames": try sendFrames(cmd["ids"] as? [String] ?? [])
-                case "hash": try sendHashes(cmd["items"] as? [[String: Any]] ?? [])
-                case "fetch": sendOriginal(cmd["id"] as? String ?? "", cmd["idx"] as? [Int] ?? [])
-                case "apply": handleApply(cmd)
-                default: say("Connected", "Waiting for the Mac. Keep this screen open.")
-                }
-            } catch {
-                saidHello = false
-                base = nil
-                notes.append("lost the Mac: \(error.localizedDescription)")
-                say("Looking for the Mac…", error.localizedDescription)
-                Thread.sleep(forTimeInterval: 3)
             }
         }
         DispatchQueue.main.async { UIApplication.shared.isIdleTimerDisabled = false }
@@ -166,12 +176,49 @@ final class Agent: ObservableObject {
             base = url
             let opened = try AES.GCM.open(AES.GCM.SealedBox(combined: out), using: key)
             let len = Int(opened.prefix(4).reduce(0) { ($0 << 8) | UInt32($1) })
+            guard opened.count >= 4, len <= opened.count - 4 else { throw Problem(text: "The Mac sent an incomplete reply.") }
             let reply = try JSONSerialization.jsonObject(with: opened.subdata(in: 4..<(4 + len))) as? [String: Any] ?? [:]
+            let progress = (reply["batch_progress"] as? [String: Any]).map(CleanupProgress.init)
+            if progress != nil || ["hello", "poll"].contains(header["op"] as? String ?? "") {
+                DispatchQueue.main.async {
+                    guard self.paired else { return }
+                    self.progress = progress
+                    self.storageNotifications.update(progress?.storageAlert)
+                }
+            }
             if let e = reply["error"] as? String { throw Problem(text: e) }
             return (reply, opened.subdata(in: (4 + len)..<opened.count))
         }
         throw last
     }
+
+    // Photos can report unchanged free space immediately after a save. Keep an estimate until
+    // the volume reflects that save. Only observed free capacity can release space again.
+    private func storageWindow(starting: Bool = false) -> (room: Int64, observed: Int64, estimated: Int64) {
+        let home = URL(fileURLWithPath: NSHomeDirectory())
+        guard let capacity = try? home.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity else {
+            return (0, 0, 0)
+        }
+        let available = Int64(capacity)
+        let defaults = UserDefaults.standard
+        let baselineKey = "smallBatchInitialFree"
+        let baseline = (defaults.object(forKey: baselineKey) as? NSNumber)?.int64Value ?? available
+        if starting && defaults.object(forKey: baselineKey) == nil { defaults.set(baseline, forKey: baselineKey) }
+        var estimate = available
+        if let prior = defaults.dictionary(forKey: "pendingPhotosBytes") as? [String: NSNumber],
+           let observed = prior["observed"]?.int64Value, let projected = prior["estimated"]?.int64Value {
+            if available <= projected {
+                defaults.removeObject(forKey: "pendingPhotosBytes")
+            } else {
+                estimate = min(available, projected + max(0, available - observed))
+            }
+        }
+        let limit: Int64 = 9_000_000_000
+        let floor = max(1_000_000_000, baseline - limit)
+        return (max(0, min(limit, estimate - floor)), available, estimate)
+    }
+
+    private func batchRoom() -> Int64 { storageWindow().room }
 
     private func hello() throws {
         let home = URL(fileURLWithPath: NSHomeDirectory())
@@ -180,7 +227,8 @@ final class Agent: ObservableObject {
         DispatchQueue.main.sync { a = self.access }
         _ = try call([
             "op": "hello", "name": UIDevice.current.name, "model": UIDevice.current.model,
-            "os": UIDevice.current.systemVersion, "access": a, "app": "0.4",   // 0.3: says whether the library changed. 0.4: makes larger video frames
+            "os": UIDevice.current.systemVersion, "access": a, "app": "0.6.1",
+            "batch_protocol": 1, "batch_room": batchRoom(),
             "stamp": libraryStamp(),
             "free": v?.volumeAvailableCapacityForImportantUsage ?? 0, "capacity": v?.volumeTotalCapacity ?? 0,
         ])
@@ -206,7 +254,9 @@ final class Agent: ObservableObject {
         o.sortDescriptors = [NSSortDescriptor(key: "modificationDate", ascending: false)]
         o.fetchLimit = 1
         let latest = PHAsset.fetchAssets(with: o).firstObject?.modificationDate?.timeIntervalSince1970 ?? 0
-        return "\(libraryAssets().count):\(Int(latest))"
+        let count = libraryAssets().count
+        DispatchQueue.main.async { self.visibleItems = count }
+        return "\(count):\(Int(latest))"
     }
 
     private func asset(_ id: String) -> PHAsset? {
@@ -454,7 +504,7 @@ final class Agent: ObservableObject {
     private func resource(_ id: String, _ idx: Int) -> PHAssetResource? {
         guard let a = asset(id) else { return nil }
         let all = PHAssetResource.assetResources(for: a)
-        return idx < all.count ? all[idx] : nil
+        return all.indices.contains(idx) ? all[idx] : nil
     }
 
     private func sendHashes(_ items: [[String: Any]]) throws {
@@ -488,41 +538,67 @@ final class Agent: ObservableObject {
         _ = try call(["op": "hashes", "results": results])
     }
 
-    /// Copies one item's files to the Mac for viewing or converting. The copy on the phone is a
-    /// temporary file that is removed as soon as it has been sent.
-    private func sendOriginal(_ id: String, _ indexes: [Int]) {
+    private func cleanTransferFiles() {
+        let fm = FileManager.default
+        // Older versions staged outgoing resources under UUID names and imports under incoming-<tag>.
+        let tmp = fm.temporaryDirectory
+        for url in (try? fm.contentsOfDirectory(at: tmp, includingPropertiesForKeys: nil)) ?? [] {
+            let name = url.lastPathComponent
+            if UUID(uuidString: name) != nil || name.hasPrefix("incoming-") || name == "CleanerLinkTransfers" {
+                try? fm.removeItem(at: url)
+            }
+        }
+    }
+
+    /// Stream local PhotoKit bytes with one network block of backpressure. Keep the final block
+    /// until PhotoKit confirms success, so a partial resource cannot be acknowledged as complete.
+    private func sendOriginal(_ id: String, _ indexes: [Int], bounded: Bool) {
         var problem: String?
         for idx in indexes {
-            let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            defer { try? FileManager.default.removeItem(at: tmp) }
             do {
                 guard let r = resource(id, idx) else { throw Problem(text: "No longer in the library.") }
-                let need = size(r)
-                let free = (try? URL(fileURLWithPath: NSHomeDirectory()).resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage ?? 0
-                if need > 0, free < need + (2 << 30) { throw Problem(text: "Not enough free space on the phone to stage this file.") }
-                say("Working", "Sending \(r.originalFilename) to the Mac.")
-                let o = PHAssetResourceRequestOptions()
-                o.isNetworkAccessAllowed = false
-                let sem = DispatchSemaphore(value: 0)
-                var failure: Error?
-                PHAssetResourceManager.default().writeData(for: r, toFile: tmp, options: o) { e in failure = e; sem.signal() }
-                sem.wait()
-                if let failure { throw failure }
-                let total = (try FileManager.default.attributesOfItem(atPath: tmp.path)[.size] as? NSNumber)?.int64Value ?? 0
-                let file = try FileHandle(forReadingFrom: tmp)
-                defer { try? file.close() }
+                let expected = size(r)
+                if bounded && expected <= 0 { throw Problem(text: "The resource size is unknown.") }
+                let blockSize = 4 << 20
+                var block = Data()
                 var hasher = SHA256()
                 var offset: Int64 = 0
-                repeat {
-                    let block = try file.read(upToCount: 4 << 20) ?? Data()
+                func send(last: Bool) throws {
+                    let end = offset + Int64(block.count)
+                    if expected > 0 && (end > expected || (last && end != expected)) {
+                        throw Problem(text: "The original changed size during transfer.")
+                    }
                     hasher.update(data: block)
-                    let last = offset + Int64(block.count) >= total
-                    var h: [String: Any] = ["op": "chunk", "id": id, "idx": idx, "offset": offset, "total": total, "last": last]
+                    var h: [String: Any] = ["op": "chunk", "id": id, "idx": idx, "offset": offset,
+                                            "total": last ? end : expected, "last": last]
                     if last { h["sha256"] = hasher.finalize().map { String(format: "%02x", $0) }.joined() }
                     _ = try call(h, payload: block)
-                    offset += Int64(block.count)
-                    if last { break }
-                } while true
+                    offset = end
+                    block.removeAll(keepingCapacity: true)
+                    say("Sending original", "\(r.originalFilename) · \(ByteCountFormatter.string(fromByteCount: end, countStyle: .file))")
+                }
+                let options = PHAssetResourceRequestOptions()
+                options.isNetworkAccessAllowed = false
+                let done = DispatchSemaphore(value: 0)
+                var failure: Error?
+                PHAssetResourceManager.default().requestData(for: r, options: options) { data in
+                    guard failure == nil else { return }
+                    do {
+                        var i = data.startIndex
+                        while i < data.endIndex {
+                            if block.count == blockSize { try autoreleasepool { try send(last: false) } }
+                            let j = i + min(blockSize - block.count, data.endIndex - i)
+                            block.append(data[i..<j])
+                            i = j
+                        }
+                    } catch { failure = error }
+                } completionHandler: { error in
+                    if let error { failure = error }
+                    done.signal()
+                }
+                done.wait()
+                if let failure { throw failure }
+                try autoreleasepool { try send(last: true) }
             } catch {
                 problem = error.localizedDescription
                 break
@@ -546,6 +622,7 @@ extension Agent {
         let text: String
         var cancelled = false
         var ambiguous = false
+        var storageRoom: Int64?
     }
 
     private final class Beat {
@@ -564,9 +641,36 @@ extension Agent {
 
     private var limitedAccess: Bool { PHPhotoLibrary.authorizationStatus(for: .readWrite) == .limited }
 
-    /// Whether a cut-off attempt is too fresh to conclude anything from not finding its result.
-    private func isRecent(_ entry: [String: Any]) -> Bool {
-        Date().timeIntervalSince1970 - ((entry["at"] as? NSNumber)?.doubleValue ?? 0) < 600
+    /// Persist the intent before entering PhotoKit, then the placeholder ID inside the change block.
+    /// If the process dies between those writes, the old intent prevents another creation.
+    private struct ChangeJournal {
+        let file: URL
+        let legacyKey: String
+
+        init(_ tag: String) throws {
+            let fm = FileManager.default
+            let root = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+                .appendingPathComponent("PhotoChanges", isDirectory: true)
+            try fm.createDirectory(at: root, withIntermediateDirectories: true)
+            let key = SHA256.hash(data: Data(tag.utf8)).map { String(format: "%02x", $0) }.joined()
+            file = root.appendingPathComponent(key)
+            legacyKey = "change.\(tag)"
+        }
+
+        func read() throws -> [String: String]? {
+            do { return try JSONDecoder().decode([String: String].self, from: Data(contentsOf: file)) }
+            catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+                return UserDefaults.standard.dictionary(forKey: legacyKey)?.compactMapValues { $0 as? String }
+            } catch { throw Refusal(text: "The saved change record cannot be read.", ambiguous: true) }
+        }
+
+        func save(_ entry: [String: String]) throws {
+            try JSONEncoder().encode(entry).write(to: file, options: .atomic)
+        }
+
+        func refused() throws {
+            try FileManager.default.removeItem(at: file)
+        }
     }
 
     private func handleApply(_ cmd: [String: Any]) {
@@ -595,9 +699,20 @@ extension Agent {
         } catch {
             reply["ok"] = false
             reply["error"] = exactText(error)
+            if cmd["op"] as? String == "import_video", let tag = cmd["tag"] as? String {
+                // The Mac may assign a fresh tag after an ordinary failure. Retain the tag whenever
+                // this request could already have created a Photos item, including on a later retry.
+                do {
+                    if try ChangeJournal(tag).read() != nil { reply["ambiguous"] = true }
+                } catch { reply["ambiguous"] = true }
+            }
             if let r = error as? Refusal {
                 if r.cancelled { reply["cancelled"] = true }
                 if r.ambiguous { reply["ambiguous"] = true }
+                if let room = r.storageRoom, reply["ambiguous"] as? Bool != true {
+                    reply["storage_device"] = "iPhone"
+                    reply["batch_room"] = room
+                }
             }
         }
         beat.stop()
@@ -670,58 +785,51 @@ extension Agent {
         guard !wanted.isEmpty else { throw Refusal(text: "None of its items are in the library this app can see.") }
         say("Working", "Creating the album \(name).")
 
-        let d = UserDefaults.standard, jkey = "change.\(tag)"
-        var album: PHAssetCollection?
-        var reused = false
-        if let j = d.dictionary(forKey: jkey) {
-            if let id = j["id"] as? String {
-                album = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [id], options: nil).firstObject
-            } else {
-                // An earlier attempt was cut off before Photos answered. Find out what it left behind.
-                var same: [PHAssetCollection] = []
-                PHAssetCollection.fetchAssetCollections(with: .album, subtype: .albumRegular, options: nil).enumerateObjects { c, _, _ in
-                    if c.localizedTitle == name { same.append(c) }
-                }
-                let exact = same.filter { members($0) == Set(wanted.map(\.localIdentifier)) }
-                if exact.count == 1 {
-                    album = exact[0]
-                } else if exact.count > 1 || limitedAccess || isRecent(j) {
-                    // Photos may not have caught up yet, or may be hiding the result. Wait; do not create another.
-                    throw Refusal(text: "An earlier attempt to create \"\(name)\" was cut off and its result cannot be confirmed yet. Nothing was created now. Try again in a few minutes.", ambiguous: true)
-                }
-                // Nothing matching after a good while, with the whole library in view: it was never created.
+        guard wanted.count == ids.count else { throw Refusal(text: "Some reviewed album members are no longer visible.") }
+        let journal = try ChangeJournal(tag)
+        let album: PHAssetCollection
+        let reused: Bool
+        if let entry = try journal.read() {
+            guard let id = entry["id"],
+                  let previous = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [id], options: nil).firstObject,
+                  previous.assetCollectionSubtype == .albumRegular else {
+                throw Refusal(text: "The album from the earlier attempt cannot be confirmed by its Photos ID.", ambiguous: true)
             }
-            reused = album != nil
-        }
-        if let album {
+            album = previous
+            reused = true
             let have = members(album)
             let rest = wanted.filter { !have.contains($0.localIdentifier) }
             if !rest.isEmpty {
                 try change { PHAssetCollectionChangeRequest(for: album)?.addAssets(rest as NSArray) }
             }
         } else {
-            d.set(["state": "pending", "at": Date().timeIntervalSince1970], forKey: jkey)
+            try journal.save(["state": "pending"])
             var placeholder: PHObjectPlaceholder?
             do {
                 try change {
                     let r = PHAssetCollectionChangeRequest.creationRequestForAssetCollection(withTitle: name)
                     r.addAssets(wanted as NSArray)
                     placeholder = r.placeholderForCreatedAssetCollection
+                    if let id = placeholder?.localIdentifier { try? journal.save(["id": id]) }
                 }
             } catch {
-                d.removeObject(forKey: jkey)  // Photos refused, so nothing was created
+                try journal.refused()
                 throw error
             }
-            guard let id = placeholder?.localIdentifier,
-                  let made = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [id], options: nil).firstObject else {
-                throw Refusal(text: "Photos accepted the album but this app cannot see it afterwards.", ambiguous: true)
+            guard let id = placeholder?.localIdentifier else {
+                throw Refusal(text: "Photos accepted the album but its ID is unknown.", ambiguous: true)
             }
-            d.set(["state": "done", "id": id], forKey: jkey)
+            try journal.save(["id": id])
+            guard let made = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [id], options: nil).firstObject else {
+                throw Refusal(text: "The saved album is currently unavailable.", ambiguous: true)
+            }
             album = made
+            reused = false
         }
-        let now = members(album!)
-        return ["album_id": album!.localIdentifier, "reused": reused, "wanted": ids.count,
-                "added": wanted.filter { now.contains($0.localIdentifier) }.count]
+        guard Set(ids).isSubset(of: members(album)) else {
+            throw Refusal(text: "Photos did not confirm every reviewed album member. The same album will be checked on retry.")
+        }
+        return ["album_id": album.localIdentifier, "reused": reused, "wanted": ids.count, "added": ids.count]
     }
 
     // MARK: carry albums and favourite over to the copy that stays
@@ -746,7 +854,7 @@ extension Agent {
         }
         var out = reply
         out["added"] = albums.filter { members($0).contains(keep.localIdentifier) }.map(\.localIdentifier)
-        let fresh = asset(keep.localIdentifier) ?? keep
+        guard let fresh = asset(keep.localIdentifier) else { throw Refusal(text: "The survivor is no longer visible.") }
         out["favorite"] = fresh.isFavorite
         if favourite, !fresh.isFavorite { throw Refusal(text: "The favourite mark could not be set on the copy that stays.") }
         return (out, try JSONSerialization.data(withJSONObject: [record(fresh, albumMap())]))
@@ -761,7 +869,7 @@ extension Agent {
         let token = cmd["token"] as? String ?? tag
         let name = cmd["name"] as? String ?? "video-\(tag).mov"
         let total = (cmd["total"] as? NSNumber)?.int64Value ?? 0
-        guard !tag.isEmpty, let orig = asset(cmd["original"] as? String ?? "") else {
+        guard !tag.isEmpty, let orig = asset(cmd["original"] as? String ?? ""), !orig.isHidden else {
             throw Refusal(text: "The original is no longer in the library.")
         }
         guard orig.mediaType == .video else { throw Refusal(text: "The original is not a video.") }
@@ -770,63 +878,81 @@ extension Agent {
             throw Refusal(text: "The original changed on the phone after you reviewed it.")
         }
 
-        let d = UserDefaults.standard, jkey = "change.\(tag)"
+        let journal = try ChangeJournal(tag)
         var copy: PHAsset?
-        var reused = false
-        if let j = d.dictionary(forKey: jkey) {
-            if let id = j["id"] as? String {
-                guard let a = asset(id) else {
-                    if limitedAccess {
-                        throw Refusal(text: "A copy was saved earlier but this app cannot see it with limited photo access.", ambiguous: true)
-                    }
-                    d.removeObject(forKey: jkey)
-                    throw Refusal(text: "The copy saved earlier is no longer in the library.")
-                }
-                copy = a
-            } else {
-                // An earlier attempt was cut off between asking Photos to save and hearing back.
-                let found = strays(tag: tag, like: orig)
-                if found.count == 1 {
-                    copy = found[0]
-                    d.set(["state": "done", "id": found[0].localIdentifier], forKey: jkey)
-                } else if found.count > 1 || limitedAccess || isRecent(j) {
-                    // Photos may not have caught up yet, or may be hiding the result. Wait; do not save another.
-                    throw Refusal(text: "An earlier attempt to save this copy was cut off and its result cannot be confirmed yet. Nothing was saved now. Try again in a few minutes.", ambiguous: true)
-                }
-                // None after a good while, with the whole library in view: nothing was saved, so saving now cannot make a second copy.
+        if let entry = try journal.read() {
+            guard entry["original"] == nil || entry["original"] == orig.localIdentifier else {
+                throw Refusal(text: "This change record belongs to another original.", ambiguous: true)
             }
-            reused = copy != nil
+            if let id = entry["id"] {
+                copy = asset(id)
+            } else {
+                let found = strays(name: name, like: orig)
+                if found.count == 1 { copy = found[0] }
+            }
+            guard let copy, copy.localIdentifier != orig.localIdentifier, !copy.isHidden,
+                  let digest = cmd["sha256"] as? String, matchesReplacement(copy, original: orig, sha256: digest) else {
+                throw Refusal(text: "The earlier save cannot be verified against the reviewed copy. Check its result in Photos.", ambiguous: true)
+            }
+            do { try journal.save(["id": copy.localIdentifier, "original": orig.localIdentifier]) }
+            catch { throw Refusal(text: "The earlier save record could not be updated.", ambiguous: true) }
         }
+        let reused = copy != nil
 
         if copy == nil {
+            guard total > 0 else { throw Refusal(text: "The smaller copy has no size.") }
+            let space = storageWindow(starting: true)
+            guard total <= space.room / 2 else {
+                throw Refusal(text: "Paused because the iPhone needs more space for the smaller copy.", storageRoom: space.room)
+            }
             let fm = FileManager.default
-            let dir = fm.temporaryDirectory.appendingPathComponent("incoming-\(tag)")
-            try? fm.removeItem(at: dir)
+            let dir = fm.temporaryDirectory.appendingPathComponent("CleanerLinkTransfers", isDirectory: true)
             try fm.createDirectory(at: dir, withIntermediateDirectories: true)
-            defer { try? fm.removeItem(at: dir) }
-            let file = dir.appendingPathComponent(name)
-            let free = (try? URL(fileURLWithPath: NSHomeDirectory()).resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage ?? 0
-            if free < total + (1 << 30) { throw Refusal(text: "Not enough free space on the phone to receive the smaller copy.") }
-            fm.createFile(atPath: file.path, contents: nil)
-            let out = try FileHandle(forWritingTo: file)
+            let file = dir.appendingPathComponent(UUID().uuidString).appendingPathExtension("mov")
+            defer { try? fm.removeItem(at: file) }
+            guard fm.createFile(atPath: file.path, contents: nil) else {
+                throw Refusal(text: "Unable to stage the smaller copy.")
+            }
             var hasher = SHA256()
             var offset: Int64 = 0
-            while true {
-                let (h, block) = try call(["op": "download", "token": token, "offset": offset], timeout: 120)
-                try out.write(contentsOf: block)
-                hasher.update(data: block)
-                offset += Int64(block.count)
-                say("Working", "Receiving a smaller copy from the Mac: \(offset * 100 / max(total, 1))%")
-                if (h["last"] as? Bool ?? true) || block.isEmpty { break }
+            do {
+                let out = try FileHandle(forWritingTo: file)
+                defer { try? out.close() }
+                while offset < total {
+                    try autoreleasepool {
+                        let (h, block) = try call(["op": "download", "token": token, "offset": offset], timeout: 120)
+                        guard (h["total"] as? NSNumber)?.int64Value == total,
+                              (h["offset"] as? NSNumber)?.int64Value == offset,
+                              !block.isEmpty, block.count <= 4 << 20, Int64(block.count) <= total - offset,
+                              h["last"] as? Bool == (offset + Int64(block.count) == total) else {
+                            throw Refusal(text: "The download no longer matches its reviewed size.")
+                        }
+                        try out.write(contentsOf: block)
+                        hasher.update(data: block)
+                        offset += Int64(block.count)
+                        say("Working", "Receiving a smaller copy from the Mac: \(offset * 100 / max(total, 1))%")
+                    }
+                }
             }
-            try out.close()
             let digest = hasher.finalize().map { String(format: "%02x", $0) }.joined()
             guard offset == total, digest == cmd["sha256"] as? String else {
                 throw Refusal(text: "The smaller copy did not arrive intact, so it was not saved.")
             }
 
+            guard let source = asset(orig.localIdentifier), !source.isHidden,
+                  source.modificationDate == orig.modificationDate, source.isFavorite == orig.isFavorite else {
+                throw Refusal(text: "The original changed while its smaller copy was transferring.")
+            }
             say("Working", "Saving the smaller copy to your library.")
-            d.set(["state": "pending", "original": orig.localIdentifier, "at": Date().timeIntervalSince1970], forKey: jkey)
+            try journal.save(["state": "pending", "original": orig.localIdentifier])
+            // Charge the persistent Photos copy before the mutation, even if our process is killed.
+            let defaults = UserDefaults.standard
+            let previousCharge = defaults.dictionary(forKey: "pendingPhotosBytes")
+            defaults.set(["observed": space.observed, "estimated": space.estimated - total], forKey: "pendingPhotosBytes")
+            guard defaults.synchronize() else {
+                try journal.refused()
+                throw Refusal(text: "The iPhone could not save the storage reservation.")
+            }
             var placeholder: PHObjectPlaceholder?
             do {
                 try change {
@@ -839,15 +965,18 @@ extension Agent {
                     r.location = orig.location
                     r.isFavorite = orig.isFavorite
                     placeholder = r.placeholderForCreatedAsset
+                    if let id = placeholder?.localIdentifier { try? journal.save(["id": id, "original": orig.localIdentifier]) }
                 }
             } catch {
-                d.removeObject(forKey: jkey)  // Photos refused, so nothing was saved
+                defaults.set(previousCharge, forKey: "pendingPhotosBytes")
+                try journal.refused()
                 throw error
             }
             guard let id = placeholder?.localIdentifier else {
                 throw Refusal(text: "Photos saved the copy but did not say which item it is.", ambiguous: true)
             }
-            d.set(["state": "done", "id": id, "original": orig.localIdentifier], forKey: jkey)
+            do { try journal.save(["id": id, "original": orig.localIdentifier]) }
+            catch { throw Refusal(text: "The copy was saved but its ID could not be recorded.", ambiguous: true) }
             guard let a = asset(id) else {
                 throw Refusal(text: "The copy was saved but this app cannot see it. With limited photo access, allow full access or add it to the selection.", ambiguous: true)
             }
@@ -856,23 +985,28 @@ extension Agent {
         guard let copy else { throw Refusal(text: "The copy could not be found.", ambiguous: true) }
 
         // The original's own albums. A failure here leaves the copy in place and is reported by name.
-        var albums: [PHAssetCollection] = []
-        PHAssetCollection.fetchAssetCollectionsContaining(orig, with: .album, options: nil).enumerateObjects { c, _, _ in
-            if c.assetCollectionSubtype == .albumRegular { albums.append(c) }  // your own albums, never shared ones
-        }
-        var added: [String] = [], failed: [String] = []
-        for c in albums {
-            let title = c.localizedTitle ?? "Untitled"
-            if members(c).contains(copy.localIdentifier) { added.append(title); continue }
-            guard c.canPerform(.addContent) else { failed.append(title); continue }
-            do {
-                try change { PHAssetCollectionChangeRequest(for: c)?.addAssets([copy] as NSArray) }
-                added.append(title)
-            } catch { failed.append(title) }
+        let albums = regularAlbums(orig)
+        let existing = regularAlbumIDs(copy)
+        let missing = albums.filter { !existing.contains($0.localIdentifier) && $0.canPerform(.addContent) }
+        if !missing.isEmpty {
+            // Report even a refused change by reading back the actual memberships below.
+            try? change {
+                for c in missing { PHAssetCollectionChangeRequest(for: c)?.addAssets([copy] as NSArray) }
+            }
         }
 
         // Read it back from the library, as a fresh fetch, and report what is actually there.
-        let fresh = asset(copy.localIdentifier) ?? copy
+        guard let fresh = asset(copy.localIdentifier) else {
+            throw Refusal(text: "The saved copy is no longer visible.", ambiguous: true)
+        }
+        guard let source = asset(orig.localIdentifier), source.modificationDate == orig.modificationDate,
+              !source.isHidden, !fresh.isHidden else {
+            throw Refusal(text: "The source or its saved copy changed during verification.", ambiguous: true)
+        }
+        let finalAlbums = regularAlbumIDs(fresh)
+        let currentAlbums = regularAlbums(source)
+        let added = currentAlbums.filter { finalAlbums.contains($0.localIdentifier) }.map { $0.localizedTitle ?? "Untitled" }
+        let failedTitles = currentAlbums.filter { !finalAlbums.contains($0.localIdentifier) }.map { $0.localizedTitle ?? "Untitled" }
         let opened = reopen(fresh)
         var new: [String: Any] = [
             "id": fresh.localIdentifier, "duration": fresh.duration, "w": fresh.pixelWidth, "h": fresh.pixelHeight,
@@ -883,11 +1017,11 @@ extension Agent {
         if let t = fresh.creationDate { new["created"] = t.timeIntervalSince1970 }
         if let t = fresh.modificationDate { new["modified"] = t.timeIntervalSince1970 }
         if let l = fresh.location { new["lat"] = l.coordinate.latitude; new["lon"] = l.coordinate.longitude }
-        return ["new": new, "reused": reused, "albums_added": added, "albums_failed": failed]
+        return ["new": new, "reused": reused, "albums_added": added, "albums_failed": failedTitles]
     }
 
     /// Videos carrying this job's tag in their file name, taken at the original's moment.
-    private func strays(tag: String, like orig: PHAsset) -> [PHAsset] {
+    private func strays(name: String, like orig: PHAsset) -> [PHAsset] {
         let o = PHFetchOptions()
         o.includeAssetSourceTypes = [.typeUserLibrary]
         if let t = orig.creationDate {
@@ -897,7 +1031,7 @@ extension Agent {
         var out: [PHAsset] = []
         PHAsset.fetchAssets(with: .video, options: o).enumerateObjects { a, _, _ in
             if a.localIdentifier != orig.localIdentifier,
-               PHAssetResource.assetResources(for: a).contains(where: { $0.originalFilename.contains(tag) }) {
+               PHAssetResource.assetResources(for: a).contains(where: { $0.originalFilename == name }) {
                 out.append(a)
             }
         }
@@ -921,6 +1055,41 @@ extension Agent {
         return (ok, audio)
     }
 
+    /// Read the replacement on the phone before retiring its original. No media goes over the link.
+    private func matchesReplacement(_ copy: PHAsset, original: PHAsset, sha256: String) -> Bool {
+        let resources = PHAssetResource.assetResources(for: copy)
+        guard copy.mediaType == .video, resources.count == 1, let file = resources.first, file.type == .video,
+              copy.creationDate == original.creationDate,
+              copy.location?.coordinate.latitude == original.location?.coordinate.latitude,
+              copy.location?.coordinate.longitude == original.location?.coordinate.longitude,
+              !original.isFavorite || copy.isFavorite else { return false }
+        var hash = SHA256()
+        let done = DispatchSemaphore(value: 0)
+        var failure: Error?
+        let manager = PHAssetResourceManager.default()
+        let request = manager.requestData(for: file, options: nil) { hash.update(data: $0) } completionHandler: { error in
+            failure = error
+            done.signal()
+        }
+        guard done.wait(timeout: .now() + 120) == .success else {
+            manager.cancelDataRequest(request)
+            return false
+        }
+        return failure == nil && hash.finalize().map { String(format: "%02x", $0) }.joined() == sha256
+    }
+
+    private func regularAlbums(_ asset: PHAsset) -> [PHAssetCollection] {
+        var albums: [PHAssetCollection] = []
+        PHAssetCollection.fetchAssetCollectionsContaining(asset, with: .album, options: nil).enumerateObjects { c, _, _ in
+            if c.assetCollectionSubtype == .albumRegular { albums.append(c) }
+        }
+        return albums
+    }
+
+    private func regularAlbumIDs(_ asset: PHAsset) -> Set<String> {
+        Set(regularAlbums(asset).map(\.localIdentifier))
+    }
+
     // MARK: removing
 
     /// One request for the whole batch, so the system asks you once. Declining removes nothing.
@@ -928,6 +1097,39 @@ extension Agent {
     private func remove(_ cmd: [String: Any]) throws -> [String: Any] {
         let ids = cmd["ids"] as? [String] ?? []
         let expect = cmd["expect"] as? [String: Any] ?? [:]
+        let survivors = cmd["survivors"] as? [String: String] ?? [:]
+        let digests = cmd["digests"] as? [String: String] ?? [:]
+        let bounded = cmd["bounded"] as? Bool == true
+        guard !bounded || (cmd["group_survivors"] is [String: [String]]
+                           && cmd["survivor_expect"] is [String: Any]
+                           && cmd["survivors"] is [String: String] && cmd["digests"] is [String: String]) else {
+            throw Refusal(text: "The Mac's batch is missing its reviewed survivor checks.")
+        }
+        let groups = cmd["group_survivors"] as? [String: [String]] ?? [:]
+        let survivorExpect = cmd["survivor_expect"] as? [String: Any] ?? [:]
+        let survivorIDs = Set(survivors.values).union(groups.values.flatMap { $0 }).subtracting(ids)
+        // Hash first. A large batch can take time, so fetch source and survivor state again
+        // once every digest is known and immediately before preparing the deletion request.
+        var verified = Set<String>()
+        for (id, digest) in digests {
+            if let target = survivors[id], survivorIDs.contains(target),
+               let source = asset(id), let replacement = asset(target),
+               matchesReplacement(replacement, original: source, sha256: digest) {
+                verified.insert(id)
+            }
+        }
+        let staying = assets(Array(survivorIDs))
+        func current(_ asset: PHAsset, _ expected: Any?) -> Bool {
+            guard let expected else { return !bounded }
+            if expected is NSNull { return asset.modificationDate == nil }
+            guard let number = expected as? NSNumber, let date = asset.modificationDate else { return false }
+            return abs(date.timeIntervalSince1970 - number.doubleValue) <= 0.001
+        }
+        func checkedSurvivor(_ id: String) -> PHAsset? {
+            guard let a = staying[id], !a.isHidden else { return nil }
+            if cmd["survivor_expect"] != nil && !current(a, survivorExpect[id]) { return nil }
+            return a
+        }
         let found = assets(ids)
         var go: [PHAsset] = []
         var skipped: [[String: Any]] = []
@@ -936,9 +1138,29 @@ extension Agent {
                 skipped.append(["id": id, "why": "It is no longer in the library this app can see."])
                 continue
             }
-            if let want = (expect[id] as? NSNumber)?.doubleValue,
-               abs((a.modificationDate?.timeIntervalSince1970 ?? 0) - want) > 0.001 {
+            if a.isHidden || !current(a, expect[id]) {
                 skipped.append(["id": id, "why": "It changed on the phone after you reviewed it."])
+                continue
+            }
+            if let witnesses = groups[id], witnesses.isEmpty || !witnesses.allSatisfy({ checkedSurvivor($0) != nil }) {
+                skipped.append(["id": id, "why": "A reviewed group survivor is unavailable, changed or also selected."])
+                continue
+            }
+            if let survivor = survivors[id] {
+                guard let copy = checkedSurvivor(survivor) else {
+                    skipped.append(["id": id, "why": "The item that should stay is missing or also selected."])
+                    continue
+                }
+                guard (!a.isFavorite || copy.isFavorite), regularAlbumIDs(a).isSubset(of: regularAlbumIDs(copy)) else {
+                    skipped.append(["id": id, "why": "The surviving copy is missing an album or favourite mark."])
+                    continue
+                }
+                if digests[id] != nil && !verified.contains(id) {
+                    skipped.append(["id": id, "why": "The smaller copy could not be verified on the phone."])
+                    continue
+                }
+            } else if digests[id] != nil {
+                skipped.append(["id": id, "why": "The verified replacement is missing."])
                 continue
             }
             guard a.canPerform(.delete) else {

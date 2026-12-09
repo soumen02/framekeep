@@ -172,11 +172,22 @@ def overview(conn, link=None) -> dict:
 
     settled = conn.execute(
         f"SELECT COUNT(*), COALESCE(SUM(a.bytes),0) FROM asset a LEFT JOIN decision d ON d.asset_id=a.id WHERE {SETTLED}").fetchone()
-    # Clips edited in Photos, which the phone holds twice over: flagged, and left alone until you say otherwise.
-    edited = conn.execute(
+    # Clips the phone holds twice over (edited in Photos, Cinematic, adjusted slow motion), and the
+    # other flagged kinds with one file (ProRes, plain slow motion): left alone until you say otherwise.
+    flagged = conn.execute(
         "SELECT COUNT(*), COALESCE(SUM(a.bytes),0), COALESCE(SUM(a.bytes - a.rendered_bytes),0) FROM asset a "
         "LEFT JOIN decision d ON d.asset_id=a.id WHERE d.asset_id IS NULL AND a.kind='video' "
-        "AND a.video_class='edited' AND a.rendered_bytes > 0 AND a.subtypes=''").fetchone()
+        f"AND a.video_class='edited' AND a.rendered_bytes > 0 AND {video.FLAGGED_SQL} AND NOT COALESCE({video.CROPPED_SQL}, 0)").fetchone()
+    # The Camera's own crops, counted apart: nobody edited these, and one answer can settle all of them.
+    cropped = conn.execute(
+        "SELECT COUNT(*), COALESCE(SUM(a.bytes),0), COALESCE(SUM(a.bytes - a.rendered_bytes),0) FROM asset a "
+        f"LEFT JOIN decision d ON d.asset_id=a.id WHERE d.asset_id IS NULL AND a.kind='video' AND {video.CROPPED_SQL}").fetchone()
+    unread = conn.execute("SELECT COUNT(*) FROM asset WHERE kind='video' AND origin='phone' AND analysed=1 AND edited=1 "
+                          "AND edit_by IS NULL AND id IN (SELECT asset_id FROM resource WHERE role='adjustment_data')").fetchone()[0]
+    single = conn.execute(
+        "SELECT COUNT(*), COALESCE(SUM(a.bytes),0) FROM asset a LEFT JOIN decision d ON d.asset_id=a.id "
+        "WHERE d.asset_id IS NULL AND a.kind='video' AND NOT (a.video_class='edited' AND COALESCE(a.rendered_bytes,0) > 0) "
+        f"AND {video.FLAGGED_SQL}").fetchone()
     device = (link.status(conn).get("device") if link else None) or {}
     return {
         "items": total["items"], "bytes": total["bytes"],
@@ -186,7 +197,9 @@ def overview(conn, link=None) -> dict:
         "settled_items": settled[0], "settled_bytes": settled[1],
         "could_bytes": int(could["heavy"] + could["videos"] + spare),
         "videos_read": seen["n"], "standard_share": standard, "hdr_locked_bytes": int(locked),
-        "edited_items": edited[0], "edited_bytes": edited[1], "edited_spare": edited[2],
+        "edited_items": flagged[0], "edited_bytes": flagged[1], "edited_spare": flagged[2],
+        "single_items": single[0], "single_bytes": single[1],
+        "cropped_items": cropped[0], "cropped_bytes": cropped[1], "cropped_spare": cropped[2], "edits_unread": unread,
         "sittings": sittings, "years": years,
     }
 
