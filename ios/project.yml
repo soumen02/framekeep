@@ -7,7 +7,7 @@ targets:
   CleanerLink:
     type: application
     platform: iOS
-    sources: [Sources]
+    sources: [Sources, Resources]
     info:
       path: Info.plist
       properties:
@@ -28,6 +28,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: local.photocleaner.link.RZG347P7H8
         DEVELOPMENT_TEAM: RZG347P7H8
         SWIFT_VERSION: "5.0"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         TARGETED_DEVICE_FAMILY: "1"
         CODE_SIGN_STYLE: Automatic
         GENERATE_INFOPLIST_FILE: false

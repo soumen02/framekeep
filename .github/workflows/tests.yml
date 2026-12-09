@@ -1,0 +1,90 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pytest:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux / Python 3.11 / portable
+            os: ubuntu-latest
+            python: "3.11"
+            pytest_args: '-m "not native"'
+            artifact: linux-py311
+          - name: Linux / Python 3.12 / portable
+            os: ubuntu-latest
+            python: "3.12"
+            pytest_args: '-m "not native"'
+            artifact: linux-py312
+          - name: macOS / Python 3.12 / full
+            os: macos-latest
+            python: "3.12"
+            pytest_args: ""
+            artifact: macos-py312
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0d8abe699bfb85fec6de9f7adb5ae17292296ff # v6
+        with:
+          version: "0.6.14"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - name: Install FFmpeg on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes ffmpeg
+      - name: Install FFmpeg on macOS
+        if: runner.os == 'macOS'
+        run: brew install ffmpeg
+      - name: Install locked dependencies
+        run: uv sync --locked --python "${{ matrix.python }}"
+      - name: Run tests
+        run: uv run --no-sync pytest -q -ra ${{ matrix.pytest_args }} --junitxml=test-results/pytest.xml
+      - name: Publish test summary
+        if: always()
+        run: python3 .github/scripts/test_summary.py test-results/pytest.xml
+      - name: Upload JUnit results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: junit-${{ matrix.artifact }}
+          path: test-results/pytest.xml
+          if-no-files-found: warn
+          retention-days: 14
+
+  mac-build:
+    name: macOS app / unsigned Release
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate project
+        run: xcodegen generate --spec mac/project.yml
+      - name: Build Mac app
+        run: |
+          xcodebuild -quiet -project mac/PhotoCleaner.xcodeproj -scheme PhotoCleaner \
+            -configuration Release -destination 'generic/platform=macOS' \
+            -derivedDataPath build/mac CODE_SIGNING_ALLOWED=NO build

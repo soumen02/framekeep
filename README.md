@@ -1,4 +1,13 @@
+<p align="center">
+  <img src="assets/framekeep-icon.png" width="160" height="160" alt="Framekeep app icon: colorful photo petals in a glass">
+</p>
+
 # Framekeep
+
+[![Tests](https://github.com/soumen02/framekeep/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/soumen02/framekeep/actions/workflows/tests.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-blue)](pyproject.toml)
+[![Contributions welcome](https://img.shields.io/badge/contributions-welcome-brightgreen)](CONTRIBUTING.md)
 
 **Make room for the photos and videos worth keeping.**
 
@@ -63,6 +72,7 @@ This is a development project, not an App Store release. Automated tests cover s
 | [Safety and recovery](docs/SAFETY.md) | Protection, whole-group deletion, archives, interruptions, privacy |
 | [Development](CONTRIBUTING.md) | Tests, build checks, signing overrides, conventions |
 | [Validation](docs/VALIDATION.md) | Recorded checks and their limits |
+| [Known issues](KNOWN_ISSUES.md) | Limitations, workarounds, and places to help |
 | [Changelog](CHANGELOG.md) | Current snapshot and earlier milestones |
 | [Documentation index](docs/README.md) | Current guides and preserved research/design history |
 
@@ -71,3 +81,29 @@ uv run pytest -q
 ```
 
 Databases, previews, fetched originals, archives, signing files, and build outputs stay outside version control. The dependency lockfile is tracked for repeatable installs.
+
+## Public tests
+
+The [test suite](tests/) and [GitHub Actions results](https://github.com/soumen02/framekeep/actions/workflows/tests.yml) are public. The badge above reflects live workflow status. CI runs the portable suite on Linux with Python 3.11/3.12, the full suite on macOS, and an unsigned Mac app build. Each test job publishes a summary and downloadable JUnit results, including skips.
+
+Tests are tagged so you can focus on an area:
+
+```sh
+uv run pytest -m safety       # approval, protection, writes, and recovery
+uv run pytest -m protocol     # pairing, listing, and reconnects
+uv run pytest -m media        # grouping, inspection, conversion, and timing
+uv run pytest -m native       # Apple Vision / AVFoundation on macOS
+uv run pytest -m 'not native' # portable suite; FFmpeg still required
+```
+
+Passing synthetic tests is not a physical-device safety certification. See [validation](docs/VALIDATION.md) for the boundary.
+
+## Contributions welcome
+
+Help make local photo cleanup easier to trust and use. We welcome bug reports, documentation fixes, accessibility improvements, synthetic regression fixtures, and Mac packaging work. Start with [known issues and suggested tasks](KNOWN_ISSUES.md), read [CONTRIBUTING.md](CONTRIBUTING.md), then [open an issue](https://github.com/soumen02/framekeep/issues/new/choose) or send a pull request. Discuss larger changes first.
+
+Please use disposable/synthetic media in reports and never attach your Photos database, pairing code, or private library.
+
+## License
+
+Framekeep is available under the [MIT license](LICENSE).

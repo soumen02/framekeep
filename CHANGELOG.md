@@ -1,5 +1,13 @@
 # Changelog
 
+## Public repository preparation
+
+- Added the supplied artwork to the README and both native app icon catalogs.
+- Added the MIT license, contribution invitations, issue/PR templates, and security-reporting guidance.
+- Added live CI badges, public JUnit reports, and pytest category tags.
+- Documented known issues, workarounds, and suggested first contributions.
+- Replaced local-only documentation links and removed personal measurements from current research pages. Earlier commits remain in Git history.
+
 ## 2026-12-09 — Framekeep snapshot
 
 ### Cleanup and review

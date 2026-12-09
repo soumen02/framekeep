@@ -7,7 +7,7 @@ targets:
   PhotoCleaner:
     type: application
     platform: macOS
-    sources: [Sources]
+    sources: [Sources, Resources]
     info:
       path: Info.plist
       properties:
@@ -21,6 +21,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: local.photocleaner.mac
         PRODUCT_NAME: Framekeep
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SWIFT_VERSION: "5.0"
         # Signed with the same development identity every time, so macOS keeps the permission to read
         # the project folder across rebuilds instead of asking again after each one.

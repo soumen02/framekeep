@@ -9,6 +9,7 @@ Start with the [project README](../README.md). These guides describe the source 
 - [Safety](SAFETY.md): removal, archives, interruptions, privacy, media limits.
 - [Development](../CONTRIBUTING.md): tests, builds, signing, conventions.
 - [Validation](VALIDATION.md): recorded checks and limits.
+- [Known issues](../KNOWN_ISSUES.md): limitations, workarounds, contribution ideas.
 - [Changelog](../CHANGELOG.md): snapshot and milestones.
 
 ## Historical proposals and research

@@ -3,6 +3,7 @@ name = "photocleaner"
 version = "1.0.0"
 description = "Framekeep: local photo and video review with approved iPhone cleanup."
 readme = "README.md"
+license = "MIT"
 requires-python = ">=3.11"
 dependencies = [
     "numpy>=2.0",
@@ -14,6 +15,11 @@ dependencies = [
 
 [project.scripts]
 photocleaner = "photocleaner.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/soumen02/framekeep"
+Issues = "https://github.com/soumen02/framekeep/issues"
+Source = "https://github.com/soumen02/framekeep"
 
 [dependency-groups]
 dev = ["pytest>=8"]
@@ -27,3 +33,10 @@ packages = ["src/photocleaner"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = "--strict-markers"
+markers = [
+    "safety: approval, protection, deletion, archives, and recovery",
+    "protocol: pairing, inventory, and companion communication",
+    "media: grouping, media inspection, video conversion, and timing",
+    "native: Apple Vision or AVFoundation integration requiring macOS",
+]

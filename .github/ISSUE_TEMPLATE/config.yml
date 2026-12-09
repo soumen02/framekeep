@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Known issues and places to help
+    url: https://github.com/soumen02/framekeep/blob/main/KNOWN_ISSUES.md
+    about: Check current limitations and suggested contributions first.
+  - name: Report a security vulnerability privately
+    url: https://github.com/soumen02/framekeep/security/advisories/new
+    about: Do not post credentials or private library details in public issues.

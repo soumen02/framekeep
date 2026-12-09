@@ -41,3 +41,9 @@ Both builds succeeded with warnings. The Mac build reports implicit weak/strong 
 - Standalone app packaging, notarization, App Store readiness, or independent security auditing.
 
 Earlier planning documents contain additional acceptance cases. Their presence does not mean those cases have been executed. See [safety](SAFETY.md) and the [historical index](README.md).
+
+## Public-repository preparation
+
+The staged public-repository snapshot passed 96 tests in 46.88 seconds with no skips. Two unrelated, newer local engine/test edits were excluded from that snapshot and left untouched. Pytest category collection, JUnit summary generation, YAML parsing, 60 relative documentation links, and staged credential patterns were checked. Both apps compiled with the supplied icon catalogs; built bundle metadata selects AppIcon.
+
+Public GitHub Actions results are available from the [Tests workflow](https://github.com/soumen02/framekeep/actions/workflows/tests.yml). Linux checks exclude the three Apple-native cases; macOS attempts the full suite and reports any skips. Hosted results and their logs are separate evidence from these local checks.

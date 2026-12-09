@@ -1,4 +1,6 @@
-# Development
+# Contributing to Framekeep
+
+Contributions are welcome: code, documentation, accessibility feedback, synthetic tests, and reproducible bug reports. Start with [known issues](KNOWN_ISSUES.md) or [open an issue](https://github.com/soumen02/framekeep/issues/new/choose) to discuss an idea.
 
 See [setup](docs/SETUP.md) and [architecture](docs/ARCHITECTURE.md). Framekeep retains technical compatibility with earlier Photo Cleaner builds.
 
@@ -57,4 +59,17 @@ For Mac builds configure a suitable signing identity/style. Keep credentials and
 - Update current guides; preserve historical proposals as history.
 - Record limits. Simulated tests are not physical-device restore evidence.
 
-No open-source license has been selected for this private project. Source availability does not imply redistribution permission.
+## Sending a contribution
+
+1. Fork the repository and create a focused branch.
+2. Make the change and add a meaningful regression test when behavior changes. Documentation and icon-only edits do not need new tests.
+3. Run the relevant checks above. Use `pytest -m safety`, `protocol`, `media`, or `native` to focus on an area, and run the full suite when possible.
+4. Open a pull request describing the problem, resulting behavior, checks, and any platform or device limits. The PR template provides prompts.
+
+GitHub Actions runs on pushes, pull requests, version tags, and manual dispatch. Linux checks cover Python 3.11/3.12 with native tests excluded; macOS runs the full suite and builds the Mac app. Jobs upload JUnit results and summarize pass/fail/skip counts. Hosted runners may skip hardware-specific cases; a green badge does not establish real-device coverage. The current iPhone SDK constraint is tracked in [known issues](KNOWN_ISSUES.md).
+
+For bug reports, include OS/tool versions, reproducible steps, expected/actual results, and redacted errors. Use synthetic or disposable media. Report security-sensitive issues using [SECURITY.md](SECURITY.md).
+
+Keep discussion respectful and focused on the work. Welcome people with different experience levels and avoid harassment or sharing anyone's private information.
+
+By contributing, you agree your contribution can be distributed under the project's [MIT license](LICENSE). Preserve third-party notices and disclose assets or code under other licenses.

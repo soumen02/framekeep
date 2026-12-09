@@ -14,8 +14,8 @@ The goal, in order: free space on the phone, then leave the library tidier.
 
 | Answer | Effect on the plan |
 |---|---|
-| iPhone 15 Pro on iOS 27.2.1, iCloud Photos off, free Apple ID | Mac decides, phone app executes. The phone app is reinstalled weekly and must lose nothing when that happens. |
-| A 512 GB phone with a 309 GB photo library and about 100 GB free; the Mac has about 312 GB free | A full copy of the library on the Mac is impossible as well as unwanted. See "Index without a copy" below. The phone has room for conversions in capped batches. |
+| An iPhone with iCloud Photos off and a free developer account | Mac decides, phone app executes. The phone app is reinstalled weekly and must lose nothing when that happens. |
+| A large phone library and limited Mac working space | A full copy of the library on the Mac is impossible as well as unwanted. See "Index without a copy" below. The phone has room for conversions in capped batches. |
 | No spare device; a handful of throwaway photos and videos instead | The first runs use iOS's "Limit Access", so the system itself stops the app seeing anything but the items you pick. |
 | No full copies; use compute, save storage | The Mac keeps a small index and small previews, never the originals. Originals pass through in batches and are dropped once analysed. |
 | Exact copies arrive ticked for removal | Adopted, with the guard rails in "Selection" below. Nothing else is ever ticked for you. |

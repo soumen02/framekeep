@@ -30,3 +30,6 @@ ios/CleanerLink.xcodeproj/
 ios/Info.plist
 mac/PhotoCleaner.xcodeproj/
 mac/Info.plist
+
+# Local CI reports
+test-results/
