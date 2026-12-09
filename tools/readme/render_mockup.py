@@ -36,6 +36,12 @@ def shadow(canvas, box, radius, blur=30, opacity=65):
     canvas.alpha_composite(layer.filter(ImageFilter.GaussianBlur(blur)))
 
 
+def cubic(start, control_a, control_b, end, steps=50):
+    return [tuple(round((1 - t) ** 3 * start[axis] + 3 * (1 - t) ** 2 * t * control_a[axis]
+                        + 3 * (1 - t) * t ** 2 * control_b[axis] + t ** 3 * end[axis])
+                  for axis in (0, 1)) for t in (i / steps for i in range(steps + 1))]
+
+
 def main():
     canvas = Image.new("RGBA", SIZE)
     draw = ImageDraw.Draw(canvas)
@@ -56,9 +62,9 @@ def main():
     draw.text((108, 172), "Your library. Your devices.", font=font(84, "Bold"), fill="#1c2430")
     draw.text((112, 281), "Review on Mac. Approve on iPhone.", font=font(38), fill="#596575")
 
-    # The original Mac capture includes window chrome; crop only its white surround.
-    with Image.open(SHOTS / "mac-overview.jpg") as image:
-        screen = image.crop((56, 38, 1568, 986)).resize((1664, 1043), Image.Resampling.LANCZOS)
+    # Preserve the real app content; remove only the screenshot's transparent surround.
+    with Image.open(SHOTS / "mac-overview.png") as image:
+        screen = image.convert("RGB").crop((56, 38, 1568, 986)).resize((1664, 1043), Image.Resampling.LANCZOS)
     outer = (93, 386, 1801, 1473)
     shadow(canvas, outer, 40, blur=36, opacity=65)
     draw = ImageDraw.Draw(canvas)
@@ -93,12 +99,29 @@ def main():
     draw.text((1940, 1406), "Confirm changes in Photos.", font=font(23), fill="#627084")
     draw.text((112, 1540), "Real app screens. Mac overview + iPhone pairing.", font=font(24), fill="#6b7787")
 
-    # A small local-link symbol sits between the devices, away from the screenshots.
-    link_x, link_y = 1873, 918
-    draw.ellipse((link_x - 28, link_y - 28, link_x + 28, link_y + 28), fill="#e7eef8", outline="#b9cbe4", width=2)
-    draw.arc((link_x - 17, link_y - 13, link_x + 17, link_y + 21), 220, 320, fill="#3475c6", width=3)
-    draw.arc((link_x - 10, link_y - 6, link_x + 10, link_y + 14), 220, 320, fill="#3475c6", width=3)
-    draw.ellipse((link_x - 2, link_y + 5, link_x + 2, link_y + 9), fill="#3475c6")
+    # Illustrate the requested physical cable setup. This does not imply a USB protocol backend.
+    # Route beneath the laptop and to the right of the phone captions, leaving both UIs intact.
+    phone_bottom = phone_y + phone_h + 14
+    phone_center = phone_x + phone_w // 2
+    wire = cubic((1855, 1496), (1922, 1496), (1894, 1530), (1970, 1530))
+    wire += [(2248, 1530)]
+    wire += cubic((2248, 1530), (2320, 1530), (2360, 1480), (2360, 1410))
+    wire += [(2360, 1380)]
+    wire += cubic((2360, 1380), (2360, 1334), (2336, 1322), (2290, 1322))
+    wire += [(phone_center + 36, 1322)]
+    wire += cubic((phone_center + 36, 1322), (phone_center, 1322),
+                  (phone_center, 1310), (phone_center, phone_bottom + 24))
+    cable_shadow = Image.new("RGBA", SIZE)
+    ImageDraw.Draw(cable_shadow).line([(x + 2, y + 5) for x, y in wire], fill=(29, 39, 54, 55), width=15)
+    canvas.alpha_composite(cable_shadow.filter(ImageFilter.GaussianBlur(4)))
+    draw = ImageDraw.Draw(canvas)
+    draw.line(wire, fill="#9aa4b0", width=14, joint="curve")
+    draw.line(wire, fill="#f7f9fc", width=10, joint="curve")
+    draw.rounded_rectangle((1846, 1486, 1874, 1505), 4, fill="#dce2e9", outline="#909ba8", width=2)
+    draw.rounded_rectangle((phone_center - 12, phone_bottom + 1, phone_center + 12, phone_bottom + 25),
+                           5, fill="#e3e8ef", outline="#909ba8", width=2)
+    draw.rounded_rectangle((phone_center - 8, phone_bottom - 3, phone_center + 8, phone_bottom + 3),
+                           2, fill="#8c96a3")
 
     destination = SHOTS / "mac-and-iphone.png"
     canvas.convert("RGB").save(destination, optimize=True)

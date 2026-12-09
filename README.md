@@ -13,9 +13,11 @@
 
 Framekeep is a local photo-library cleanup app: review on your Mac, approve changes, and let its iPhone companion carry them out through Apple Photos. Find exact copies, compare similar shots, and make smaller video copies without uploading your library to a service.
 
-![Framekeep Mac overview alongside the real Framekeep Link iPhone pairing screen in device frames](assets/screenshots/mac-and-iphone.png)
+![Updated Framekeep Mac overview and the real iPhone pairing screen in device frames joined by an illustrated cable](assets/screenshots/mac-and-iphone.png)
 
 **Two apps, one workflow.** Review and stage changes on the Mac. Pair Framekeep Link on the iPhone; it carries out approved changes through Photos and presents deletion confirmations there. The mockup uses a real Mac screenshot and a real iOS Simulator capture.
+
+The cable illustrates the intended physical setup. Current builds use the encrypted local-network companion protocol; a dedicated USB transfer mode is not implemented.
 
 The Mac app is **Framekeep**; the companion is **Framekeep Link**. Earlier builds were Photo Cleaner and Cleaner Link. The Python package, `photocleaner` command, Xcode schemes, pairing format, bundle identifiers, and data locations retain their existing names for compatibility.
 
@@ -35,9 +37,13 @@ A library with more than 2,000 new items is listed before previews are requested
 
 ## A closer look
 
+![Video review showing a ski clip, a skimmable timeline, compression choices, and progress applying changes to the iPhone](assets/screenshots/mac-video-review.png)
+
+**Choose compression per video.** Skim the clip, compare resolution and size estimates, and make a trial copy before applying. The progress banner shows work continuing on the iPhone while you review.
+
 ![Similar Shots review showing side-by-side photographs, a selected keeper, and the keyboard review controls](assets/screenshots/mac-similar-shots.jpg)
 
-**Compare before deciding.** Inspect similar shots side by side, choose keepers, and stage the rest from the keyboard. These Mac captures show an earlier development build; the displayed library sizes and savings are examples from that library, not a performance or savings promise.
+**Compare before deciding.** Inspect similar shots side by side, choose keepers, and stage the rest from the keyboard. These captures show development builds; displayed library sizes and savings are examples from that library, not a performance or savings promise.
 
 ## Quick start
 
