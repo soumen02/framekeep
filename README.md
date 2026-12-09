@@ -13,6 +13,10 @@
 
 Framekeep is a local photo-library cleanup app: review on your Mac, approve changes, and let its iPhone companion carry them out through Apple Photos. Find exact copies, compare similar shots, and make smaller video copies without uploading your library to a service.
 
+![Framekeep Mac overview alongside the real Framekeep Link iPhone pairing screen in device frames](assets/screenshots/mac-and-iphone.png)
+
+**Two apps, one workflow.** Review and stage changes on the Mac. Pair Framekeep Link on the iPhone; it carries out approved changes through Photos and presents deletion confirmations there. The mockup uses a real Mac screenshot and a real iOS Simulator capture.
+
 The Mac app is **Framekeep**; the companion is **Framekeep Link**. Earlier builds were Photo Cleaner and Cleaner Link. The Python package, `photocleaner` command, Xcode schemes, pairing format, bundle identifiers, and data locations retain their existing names for compatibility.
 
 ## Features
@@ -28,6 +32,12 @@ The Mac app is **Framekeep**; the companion is **Framekeep Link**. Earlier build
 | Resumable cleanup | Approve a fixed set once. Process small batches, pause for storage or disconnection, and record results. |
 
 A library with more than 2,000 new items is listed before previews are requested. Choose a period or items to read rather than copying the whole library to the Mac.
+
+## A closer look
+
+![Similar Shots review showing side-by-side photographs, a selected keeper, and the keyboard review controls](assets/screenshots/mac-similar-shots.jpg)
+
+**Compare before deciding.** Inspect similar shots side by side, choose keepers, and stage the rest from the keyboard. These Mac captures show an earlier development build; the displayed library sizes and savings are examples from that library, not a performance or savings promise.
 
 ## Quick start
 
