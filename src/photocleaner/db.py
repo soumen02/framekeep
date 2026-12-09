@@ -264,9 +264,9 @@ def tray(conn) -> dict:
     blocked = [{k: g[k] for k in ("id", "lens", "title")} for g in groups if not g["confirmed"]]
     shrink = conn.execute(
         "SELECT COALESCE(SUM(a.bytes - j.out_bytes),0) FROM decision d JOIN asset a ON a.id=d.asset_id "
-        "JOIN shrink_job j ON j.asset_id=a.id AND j.status='ready' AND j.id = ("
-        "  SELECT id FROM shrink_job WHERE asset_id=a.id AND status='ready' "
-        "  ORDER BY (preset = d.preset) DESC, out_bytes LIMIT 1) "
+        "JOIN shrink_job j ON j.asset_id=a.id AND j.status='ready' AND j.id = COALESCE("
+        "  (SELECT id FROM shrink_job WHERE asset_id=a.id AND status='ready' AND preset=d.preset LIMIT 1), "
+        "  (SELECT id FROM shrink_job WHERE asset_id=a.id AND status='ready' ORDER BY out_bytes, id LIMIT 1)) "
         "WHERE d.action='shrink'").fetchone()[0]
     albums = [dict(r) for r in conn.execute(
         "SELECT al.id, al.name, COUNT(ai.asset_id) AS items FROM album al LEFT JOIN album_item ai ON ai.album_id=al.id "

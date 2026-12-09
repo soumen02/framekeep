@@ -19,6 +19,7 @@ Commit `uv.lock` when changing dependencies. Python 3.11+ is declared; recorded 
 | `test_dry_run.py` | Source immutability, grouping, undo, video classification/encoding |
 | `test_link.py` | Pairing, manifests, incremental reads, reconnects, resources, edited metadata |
 | `test_apply.py` | Archives, protection, keepers, imports, cancellation, uncertain responses, budgets |
+| `test_db.py` | Portable SQLite Tray savings and staged-setting selection |
 | `test_scope.py` | Fixed membership/settings, albums, keepers, replacement scope |
 | `test_runs.py` | Multiple batches, pauses, restart recovery, late protection, whole groups |
 | `test_video_time.py`, `test_vision.py` | Timing and native similarity |

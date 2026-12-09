@@ -1,5 +1,10 @@
 # Changelog
 
+## Public CI portability fixes
+
+- Fixed Tray savings selection on SQLite versions used by Linux Python builds.
+- Added preset-selection regressions and corrected Apple-encoder test categorization.
+
 ## Public repository preparation
 
 - Added the supplied artwork to the README and both native app icon catalogs.

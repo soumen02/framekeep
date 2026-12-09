@@ -30,3 +30,8 @@ Contributions are welcome. Pick a focused task below, describe your approach in 
 Use the [bug-report form](https://github.com/soumen02/framekeep/issues/new/choose). Include versions, steps, expected/actual behavior, and a minimal synthetic reproduction when possible. Redact paths, asset IDs, album titles, and logs. Do not upload private media, pairing codes, Photos databases, or credentials.
 
 For security issues, follow [SECURITY.md](SECURITY.md). When a limitation is resolved, update this page and link the fixing pull request.
+
+## Recently resolved
+
+- The first Linux CI run exposed a correlated SQLite ordering expression that older SQLite versions rejected. The Tray now selects the matching staged preset in a supported WHERE clause, then falls back to the smallest ready copy. Three regression cases cover preset selection, unavailable output, and the default setting.
+- Encoder-dependent tests are now tagged native and report missing helper capabilities as skips; Linux does not attempt those Apple-specific paths.
