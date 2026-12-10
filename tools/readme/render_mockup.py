@@ -6,7 +6,7 @@ Uses Pillow and installed fonts; macOS SF or Linux DejaVu Sans are supported.
 
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 ROOT = Path(__file__).resolve().parents[2]
 SHOTS = ROOT / "assets/screenshots"
@@ -26,7 +26,9 @@ def font(size, weight="Regular"):
 def rounded_paste(canvas, picture, position, radius):
     mask = Image.new("L", picture.size)
     ImageDraw.Draw(mask).rounded_rectangle((0, 0, picture.width - 1, picture.height - 1), radius, fill=255)
-    canvas.paste(picture, position, mask)
+    layer = picture.convert("RGBA")
+    layer.putalpha(ImageChops.multiply(layer.getchannel("A"), mask))
+    canvas.alpha_composite(layer, dest=position)
 
 
 def shadow(canvas, box, radius, blur=30, opacity=65):

@@ -1,6 +1,6 @@
 # Branding assets
 
-`framekeep-icon.png` is the maintainer-supplied app artwork, resized to 1024 × 1024 for the repository README.
+`framekeep-icon.png` is the maintainer-supplied app artwork, resized to 1024 × 1024 for the repository README. It is an RGBA PNG: the outer black corners have been made transparent and their antialiased edges cleaned, preserving the white rounded tile and interior artwork. The mockup renderer respects this alpha channel when compositing the logo.
 
 The Mac and iPhone asset catalogs in `mac/Resources/Assets.xcassets` and `ios/Resources/Assets.xcassets` contain platform-sized versions of the same image. XcodeGen includes these catalogs and selects their `AppIcon` sets.
 
